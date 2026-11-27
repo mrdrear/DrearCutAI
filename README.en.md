@@ -15,8 +15,10 @@ explicitly press “Download and add”. After that, analysis is fully local.
 | Home | Project and clips |
 | --- | --- |
 | ![Home](docs/screenshots/home.png) | ![Project and clips](docs/screenshots/project.png) |
-| **Projects** | **AI & Models** |
-| ![Projects](docs/screenshots/projects.png) | ![AI & Models](docs/screenshots/models.png) |
+| **Clip editor** | **Projects** |
+| ![Clip editor](docs/screenshots/clip_editor.png) | ![Projects](docs/screenshots/projects.png) |
+| **AI & Models** | **Settings** |
+| ![AI & Models](docs/screenshots/models.png) | ![Settings](docs/screenshots/settings.png) |
 
 The interface is currently in Russian; English localization is in progress.
 
@@ -31,6 +33,8 @@ The interface is currently in Russian; English localization is in progress.
   local `llama-server`.
 - Clip ranking, clear titles, descriptions, selection reasons and tags.
 - Manual editing of clip boundaries, title and category.
+- Live clip editor: built-in player, timeline with draggable in/out handles,
+  precise time fields and I / O shortcuts.
 - Quick actions: copy title and hashtags, duplicate or delete a clip.
 - Vertical framing: face/object tracking, smooth camera path, `auto`, `center`
   and `fit_blur` modes.

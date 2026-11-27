@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT))
 
 from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
 
 from drearcut.config import get_settings  # noqa: E402
 from drearcut.core.components import ComponentManager  # noqa: E402
@@ -28,11 +28,12 @@ from drearcut.core.database import Database  # noqa: E402
 from drearcut.core.model_manager import ModelManager  # noqa: E402
 from drearcut.paths import data_root, ensure_layout  # noqa: E402
 from drearcut.ui import theme  # noqa: E402
+from drearcut.ui.dialogs import ClipEditorDialog  # noqa: E402
 from drearcut.ui.main_window import MainWindow  # noqa: E402
 from drearcut.ui.queue_service import AnalysisQueue  # noqa: E402
 
 
-def capture(window: MainWindow, target: Path, name: str) -> None:
+def capture(window: QWidget, target: Path, name: str) -> None:
     QTest.qWait(450)
     pixmap = window.grab()
     path = target / f"{name}.png"
@@ -85,10 +86,21 @@ def main() -> int:
 
         projects = db.list_projects()
         if projects:
-            window.open_project(projects[0].id)
+            project = projects[0]
+            window.open_project(project.id)
             # Let the “source file missing” toast fade out for a clean shot.
             QTest.qWait(4800)
             capture(window, target, "project")
+
+            clips = db.list_clips(project.id)
+            if clips:
+                editor = ClipEditorDialog(db, project, clips[0], window)
+                editor.setAttribute(Qt.WA_DontShowOnScreen, True)
+                editor.show()
+                QTest.qWait(600)
+                capture(editor, target, "clip_editor")
+                editor.done(0)
+                QTest.qWait(200)
 
         window.close()
     return 0

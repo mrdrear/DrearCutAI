@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSlider,
     QSpinBox,
+    QStackedWidget,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -43,6 +44,7 @@ from ..core.models import (
     ClipRecord,
     ExportOptions,
     ProjectRecord,
+    clamp,
     clip_count_text,
     format_duration,
 )
@@ -51,6 +53,7 @@ from ..errors import friendly_error
 from ..links import DONATION_URL, GITHUB_URL
 from ..paths import data_root, logs_dir
 from . import theme
+from .timeline import TimelineWidget, format_clock
 from .widgets import Badge, Card, ChipGroup, Divider, Thumbnail, format_bytes, section_header
 
 log = logging.getLogger(__name__)
@@ -845,7 +848,7 @@ class ClipEditorDialog(QDialog):
         self.clip = ClipRecord.from_dict(clip.to_dict())
         self.setWindowTitle("Редактирование клипа")
         self.setModal(True)
-        self.resize(760, 780)
+        self.resize(820, 860)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         scroll = QScrollArea()
@@ -873,7 +876,13 @@ class ClipEditorDialog(QDialog):
         thumb_layout = QVBoxLayout(thumb_frame)
         thumb_layout.setContentsMargins(1, 1, 1, 1)
         self.thumbnail = Thumbnail(360, 202, 9)
-        thumb_layout.addWidget(self.thumbnail)
+        self.video = QVideoWidget()
+        self.video.setMinimumSize(360, 202)
+        self.video.setStyleSheet("background: #050309; border-radius: 8px;")
+        self.preview_stack = QStackedWidget()
+        self.preview_stack.addWidget(self.video)
+        self.preview_stack.addWidget(self.thumbnail)
+        thumb_layout.addWidget(self.preview_stack)
         top.addWidget(thumb_frame, 0, Qt.AlignTop)
         score_box = QVBoxLayout()
         score_label = QLabel("Оценка")
@@ -894,6 +903,100 @@ class ClipEditorDialog(QDialog):
         top.addLayout(score_box, 1)
         layout.addLayout(top)
 
+        self.preview_available = bool(project.source_path) and Path(
+            project.source_path
+        ).is_file()
+        self.preview_stack.setCurrentWidget(
+            self.video if self.preview_available else self.thumbnail
+        )
+        self._syncing_bounds = False
+        self._initial_seek_done = False
+        timeline_duration = max(project.duration, self.clip.end, 1.0)
+
+        preview_card = Card()
+        preview_layout = QVBoxLayout(preview_card)
+        preview_layout.setContentsMargins(14, 12, 14, 12)
+        preview_layout.setSpacing(8)
+        transport = QHBoxLayout()
+        transport.setSpacing(8)
+        self.play_button = QPushButton("▶")
+        self.play_button.setFixedSize(36, 34)
+        self.play_button.setStyleSheet(
+            "QPushButton { padding: 0px; font-size: 12pt; }"
+        )
+        self.play_button.setCursor(Qt.PointingHandCursor)
+        self.play_button.setToolTip("Играть / пауза (пробел)")
+        self.play_button.clicked.connect(self._toggle_play)
+        transport.addWidget(self.play_button)
+        self.time_label = QLabel("0:00 / 0:00")
+        self.time_label.setObjectName("tinyMuted")
+        self.time_label.setMinimumWidth(92)
+        transport.addWidget(self.time_label)
+        transport.addStretch(1)
+        self.seek_start_button = QPushButton("⇤")
+        self.seek_start_button.setObjectName("iconButton")
+        self.seek_start_button.setFixedSize(30, 30)
+        self.seek_start_button.setCursor(Qt.PointingHandCursor)
+        self.seek_start_button.setToolTip("Перейти к началу клипа")
+        self.seek_start_button.clicked.connect(self._seek_clip_start)
+        transport.addWidget(self.seek_start_button)
+        self.seek_end_button = QPushButton("⇥")
+        self.seek_end_button.setObjectName("iconButton")
+        self.seek_end_button.setFixedSize(30, 30)
+        self.seek_end_button.setCursor(Qt.PointingHandCursor)
+        self.seek_end_button.setToolTip("Перейти к концу клипа")
+        self.seek_end_button.clicked.connect(self._seek_clip_end)
+        transport.addWidget(self.seek_end_button)
+        self.start_here_button = QPushButton("Начало здесь")
+        self.start_here_button.setCursor(Qt.PointingHandCursor)
+        self.start_here_button.setToolTip("Поставить начало клипа на позицию плеера (I)")
+        self.start_here_button.clicked.connect(self._set_start_here)
+        transport.addWidget(self.start_here_button)
+        self.end_here_button = QPushButton("Конец здесь")
+        self.end_here_button.setCursor(Qt.PointingHandCursor)
+        self.end_here_button.setToolTip("Поставить конец клипа на позицию плеера (O)")
+        self.end_here_button.clicked.connect(self._set_end_here)
+        transport.addWidget(self.end_here_button)
+        self.mute_button = QPushButton("🔊")
+        self.mute_button.setObjectName("iconButton")
+        self.mute_button.setFixedSize(30, 30)
+        self.mute_button.setCursor(Qt.PointingHandCursor)
+        self.mute_button.setToolTip("Выключить звук")
+        self.mute_button.clicked.connect(self._toggle_mute)
+        transport.addWidget(self.mute_button)
+        preview_layout.addLayout(transport)
+        self.timeline = TimelineWidget()
+        self.timeline.set_duration(timeline_duration)
+        self.timeline.set_range(self.clip.start, self.clip.end)
+        self.timeline.set_position(self.clip.start)
+        preview_layout.addWidget(self.timeline)
+        self.preview_hint = QLabel(
+            "Клик по шкале, затем пробел — играть или пауза · "
+            "I / O — начало и конец клипа"
+        )
+        self.preview_hint.setObjectName("tinyMuted")
+        self.preview_hint.setWordWrap(True)
+        preview_layout.addWidget(self.preview_hint)
+        self.preview_error = QLabel("")
+        self.preview_error.setObjectName("dangerText")
+        self.preview_error.setWordWrap(True)
+        self.preview_error.hide()
+        preview_layout.addWidget(self.preview_error)
+        layout.addWidget(preview_card)
+
+        self.player = QMediaPlayer(self)
+        self.audio = QAudioOutput(self)
+        self.player.setAudioOutput(self.audio)
+        self.player.setVideoOutput(self.video)
+        self.audio.setVolume(0.85)
+        if not self.preview_available:
+            self.play_button.setEnabled(False)
+            self.mute_button.setEnabled(False)
+            self.preview_hint.setText(
+                "Исходный файл недоступен: границы и экспорт работают, "
+                "но встроенный плеер отключён."
+            )
+
         form_card = Card()
         form = QGridLayout(form_card)
         form.setContentsMargins(16, 14, 16, 14)
@@ -904,11 +1007,13 @@ class ClipEditorDialog(QDialog):
         self.title_edit.setMaxLength(90)
         form.addWidget(self.title_edit, 0, 1, 1, 3)
         form.addWidget(QLabel("Начало"), 1, 0)
-        self.start_spin = self._time_spin(self.clip.start, 0.0, max(0.0, project.duration - 1))
+        self.start_spin = self._time_spin(
+            self.clip.start, 0.0, max(0.0, timeline_duration - 0.5)
+        )
         form.addWidget(self.start_spin, 1, 1)
         form.addWidget(QLabel("Конец"), 1, 2)
         self.end_spin = self._time_spin(
-            self.clip.end, 1.0, max(1.0, project.duration)
+            self.clip.end, 0.5, timeline_duration
         )
         form.addWidget(self.end_spin, 1, 3)
         form.addWidget(QLabel("Категория"), 2, 0)
@@ -1022,9 +1127,38 @@ class ClipEditorDialog(QDialog):
 
         self.feedback_value = self.clip.feedback
         self.thumbnail.set_image(self.clip.thumbnail_path)
-        self.start_spin.valueChanged.connect(self._update_duration)
-        self.end_spin.valueChanged.connect(self._update_duration)
+        self.start_spin.valueChanged.connect(self._on_bounds_changed)
+        self.end_spin.valueChanged.connect(self._on_bounds_changed)
+        self.timeline.seekRequested.connect(self._timeline_seek)
+        self.timeline.rangeChanged.connect(self._timeline_range_changed)
+        self.player.positionChanged.connect(self._player_position)
+        self.player.durationChanged.connect(self._player_duration)
+        self.player.playbackStateChanged.connect(self._player_state)
+        self.player.mediaStatusChanged.connect(self._player_status)
+        self.player.errorOccurred.connect(self._player_error)
+        QShortcut(
+            QKeySequence(Qt.Key_Space),
+            self.timeline,
+            activated=self._toggle_play,
+            context=Qt.WidgetWithChildrenShortcut,
+        )
+        QShortcut(
+            QKeySequence(Qt.Key_I),
+            self.timeline,
+            activated=self._set_start_here,
+            context=Qt.WidgetWithChildrenShortcut,
+        )
+        QShortcut(
+            QKeySequence(Qt.Key_O),
+            self.timeline,
+            activated=self._set_end_here,
+            context=Qt.WidgetWithChildrenShortcut,
+        )
         self._update_duration()
+        if self.preview_available:
+            self.player.setSource(
+                QUrl.fromLocalFile(str(Path(project.source_path)))
+            )
 
     @staticmethod
     def _time_spin(value: float, low: float, high: float) -> QDoubleSpinBox:
@@ -1049,6 +1183,181 @@ class ClipEditorDialog(QDialog):
             self.warning.setStyleSheet(f"color: {theme.WARNING};")
         else:
             self.warning.setText("")
+        self._update_preview_time()
+
+    # ------------------------------------------------------------------
+    # Preview and timeline
+    # ------------------------------------------------------------------
+    def _update_preview_time(self) -> None:
+        self.time_label.setText(
+            f"{format_clock(self.timeline.position, precise=True)} / "
+            f"{format_clock(self.end_spin.value(), precise=True)}"
+        )
+
+    def _toggle_play(self) -> None:
+        if not self.preview_available:
+            return
+        if self.player.playbackState() == QMediaPlayer.PlayingState:
+            self.player.pause()
+            return
+        position = self.player.position() / 1000.0
+        start = self.start_spin.value()
+        end = self.end_spin.value()
+        if position < start - 0.05 or position >= end - 0.05:
+            self._seek_preview(start)
+        self.player.play()
+
+    def _toggle_mute(self) -> None:
+        muted = self.audio.isMuted()
+        self.audio.setMuted(not muted)
+        self.mute_button.setText("🔇" if not muted else "🔊")
+        self.mute_button.setToolTip(
+            "Включить звук" if not muted else "Выключить звук"
+        )
+
+    def _seek_clip_start(self) -> None:
+        self._seek_preview(self.start_spin.value())
+
+    def _seek_clip_end(self) -> None:
+        self._seek_preview(self.end_spin.value())
+
+    def _seek_preview(self, seconds: float) -> None:
+        seconds = clamp(seconds, 0.0, self.timeline.duration)
+        self.timeline.set_position(seconds)
+        if self.preview_available:
+            self.player.setPosition(int(seconds * 1000))
+        self._update_preview_time()
+
+    def _timeline_seek(self, seconds: float) -> None:
+        self._seek_preview(seconds)
+
+    def _timeline_range_changed(self, start: float, end: float) -> None:
+        start = clamp(start, 0.0, self.timeline.duration)
+        end = clamp(end, start + 0.5, self.timeline.duration)
+        self._syncing_bounds = True
+        try:
+            self.start_spin.setValue(start)
+            self.end_spin.setValue(end)
+        finally:
+            self._syncing_bounds = False
+        self._update_duration()
+        if (
+            self.preview_available
+            and self.player.position() / 1000.0 > end + 0.05
+        ):
+            self._seek_preview(end)
+
+    def _on_bounds_changed(self) -> None:
+        if self._syncing_bounds:
+            return
+        start = self.start_spin.value()
+        end = self.end_spin.value()
+        if end - start < 0.5:
+            if self.sender() is self.start_spin:
+                end = min(self.end_spin.maximum(), start + 0.5)
+                if end - start < 0.5:
+                    start = max(0.0, end - 0.5)
+                    self._syncing_bounds = True
+                    try:
+                        self.start_spin.setValue(start)
+                    finally:
+                        self._syncing_bounds = False
+                self._syncing_bounds = True
+                try:
+                    self.end_spin.setValue(end)
+                finally:
+                    self._syncing_bounds = False
+            else:
+                start = max(0.0, end - 0.5)
+                self._syncing_bounds = True
+                try:
+                    self.start_spin.setValue(start)
+                finally:
+                    self._syncing_bounds = False
+        self.timeline.set_range(start, end)
+        self._update_duration()
+        if (
+            self.preview_available
+            and self.player.position() / 1000.0 > end + 0.05
+        ):
+            self._seek_preview(end)
+
+    def _set_start_here(self) -> None:
+        position = self.timeline.position
+        start = clamp(position, 0.0, self.end_spin.value() - 0.5)
+        self.start_spin.setValue(start)
+
+    def _set_end_here(self) -> None:
+        position = self.timeline.position
+        end = clamp(
+            position, self.start_spin.value() + 0.5, self.timeline.duration
+        )
+        self.end_spin.setValue(end)
+
+    def _player_position(self, position_ms: int) -> None:
+        position = position_ms / 1000.0
+        if self._initial_seek_done:
+            self.timeline.set_position(position)
+            self._update_preview_time()
+        if (
+            self.player.playbackState() == QMediaPlayer.PlayingState
+            and position >= self.end_spin.value() - 0.04
+        ):
+            self.player.pause()
+            self._seek_preview(self.end_spin.value())
+
+    def _player_duration(self, duration_ms: int) -> None:
+        seconds = duration_ms / 1000.0
+        if seconds <= 0:
+            return
+        bound = max(self.project.duration, seconds, self.clip.end, 1.0)
+        if bound > self.timeline.duration + 0.05:
+            self.timeline.set_duration(bound)
+            self.start_spin.setMaximum(max(0.0, bound - 0.5))
+            self.end_spin.setMaximum(bound)
+        if not self._initial_seek_done:
+            self._initial_seek_done = True
+            QTimer.singleShot(
+                0, lambda: self._seek_preview(self.start_spin.value())
+            )
+
+    def _player_state(self, state) -> None:
+        playing = state == QMediaPlayer.PlayingState
+        self.play_button.setText("❚❚" if playing else "▶")
+        self.play_button.setToolTip(
+            "Пауза (пробел)" if playing else "Играть (пробел)"
+        )
+
+    def _player_status(self, status) -> None:
+        if status == QMediaPlayer.LoadedMedia:
+            if not self._initial_seek_done:
+                self._initial_seek_done = True
+                self._seek_preview(self.start_spin.value())
+        elif status == QMediaPlayer.InvalidMedia:
+            self.preview_error.setText(
+                "Встроенный плеер не открыл видео. Таймлайн и экспорт работают."
+            )
+            self.preview_error.show()
+        elif status == QMediaPlayer.EndOfMedia:
+            self._seek_preview(self.end_spin.value())
+
+    def _player_error(self, error, message: str) -> None:
+        if error == QMediaPlayer.NoError:
+            return
+        log.warning("Clip editor media error: %s", message)
+        self.preview_error.setText(
+            "Не удалось открыть видео во встроенном плеере. "
+            "Используйте предпросмотр после сохранения."
+        )
+        self.preview_error.show()
+
+    def done(self, result: int) -> None:
+        try:
+            self.player.stop()
+            self.player.setSource(QUrl())
+        except Exception:
+            log.debug("Could not release clip editor player", exc_info=True)
+        super().done(result)
 
     def _set_feedback(self, value: int) -> None:
         if value == self.feedback_value:

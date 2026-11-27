@@ -1,0 +1,788 @@
+"""Vertical clip rendering with face-tracked crop, subtitles and audio."""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from threading import Event
+from typing import Callable, Iterable, Sequence
+
+import cv2
+import numpy as np
+
+from ..config import get_settings
+from ..errors import ExportError, ProjectError
+from ..paths import data_root, find_ffmpeg, temp_dir
+from .crop import CropPlan, build_crop_plan, fit_rect
+from .database import Database
+from .media import MediaService
+from .models import (
+    AnalysisBundle,
+    ClipRecord,
+    ExportOptions,
+    ExportRecord,
+    FrameSample,
+    MediaInfo,
+    ProjectRecord,
+    TranscriptionResult,
+    clamp,
+    clip_count_text,
+    utc_now,
+)
+from .presets import get_preset
+from .vision import VisualAnalyzer
+
+log = logging.getLogger(__name__)
+
+ProgressCallback = Callable[[dict], None]
+
+
+def _no_window_flags() -> int:
+    return getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+
+
+def safe_filename(name: str, max_length: int = 74) -> str:
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", name or "")
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
+    if not cleaned:
+        cleaned = "clip"
+    reserved = {
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+    }
+    if cleaned.upper() in reserved:
+        cleaned = f"_{cleaned}"
+    return cleaned[:max_length].rstrip(" .")
+
+
+def unique_path(path: Path) -> Path:
+    if not path.exists():
+        return path
+    stem, suffix = path.stem, path.suffix
+    for index in range(2, 999):
+        candidate = path.with_name(f"{stem}_{index}{suffix}")
+        if not candidate.exists():
+            return candidate
+    return path.with_name(f"{stem}_{int(time.time())}{suffix}")
+
+
+@dataclass
+class ExportResult:
+    files: list[Path]
+    export_id: str = ""
+    warnings: list[str] | None = None
+
+
+class ExportService:
+    def __init__(
+        self,
+        db: Database,
+        media: MediaService | None = None,
+        vision: VisualAnalyzer | None = None,
+    ):
+        self.db = db
+        self.media = media or MediaService()
+        self.vision = vision or VisualAnalyzer(self.media)
+
+    # ------------------------------------------------------------------
+    # Public API
+    # ------------------------------------------------------------------
+    def output_directory(self, project: ProjectRecord | None = None) -> Path:
+        configured = str(get_settings().get("export.output_dir", "") or "").strip()
+        if configured:
+            return Path(configured).expanduser().resolve()
+        base = data_root() / "exports"
+        if project:
+            base = base / safe_filename(project.display_name, 60)
+        base.mkdir(parents=True, exist_ok=True)
+        return base
+
+    def export_clips(
+        self,
+        project: ProjectRecord,
+        clips: Sequence[ClipRecord],
+        options: ExportOptions,
+        *,
+        progress: ProgressCallback | None = None,
+        cancel: Event | None = None,
+        pause: Event | None = None,
+    ) -> ExportResult:
+        if not clips:
+            raise ExportError("Не выбрано ни одного клипа для экспорта.")
+        source = Path(project.source_path)
+        if not source.is_file():
+            raise ProjectError(
+                "Исходное видео не найдено. Найдите файл проекта перед экспортом."
+            )
+        ffmpeg = find_ffmpeg()
+        if not ffmpeg:
+            from ..errors import FFmpegNotFoundError
+
+            raise FFmpegNotFoundError()
+        preset = get_preset(options.preset_id)
+        output_dir = Path(options.output_dir) if options.output_dir else self.output_directory(project)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        bundle = self._load_bundle(project)
+        record = ExportRecord(
+            project_id=project.id,
+            clip_ids=[clip.id for clip in clips],
+            preset_id=preset.id,
+            resolution=f"{options.width}×{options.height}",
+            output_dir=str(output_dir),
+            status="running",
+            created_at=utc_now(),
+        )
+        self.db.create_export(record)
+        files: list[Path] = []
+        warnings: list[str] = []
+        try:
+            for index, clip in enumerate(clips):
+                self._wait(pause, cancel)
+                base = index / max(1, len(clips))
+                span = 1.0 / max(1, len(clips))
+
+                def clip_progress(fraction: float, message: str, base_value=base, span_value=span, idx=index):
+                    fraction = clamp(float(fraction), 0.0, 1.0)
+                    overall = base_value + span_value * fraction
+                    self.db.update_export(record.id, progress=round(overall, 4), status="running")
+                    if progress:
+                        progress(
+                            {
+                                "stage": "export",
+                                "progress": overall,
+                                "clip_index": idx,
+                                "clip_count": len(clips),
+                                "message": message,
+                                "file": str(files[-1]) if files else "",
+                            }
+                        )
+
+                path = self._export_one(
+                    project,
+                    clip,
+                    bundle,
+                    options,
+                    preset,
+                    output_dir,
+                    index,
+                    clip_progress,
+                    cancel,
+                    pause,
+                )
+                files.append(path)
+                clip.preview_path = str(path)
+                self.db.update_clip(clip)
+                self.db.update_export(
+                    record.id,
+                    progress=round((index + 1) / len(clips), 4),
+                    files=[str(p) for p in files],
+                )
+            self.db.update_export(
+                record.id,
+                status="done",
+                progress=1.0,
+                files=[str(p) for p in files],
+                finished_at=utc_now(),
+            )
+            if progress:
+                progress(
+                    {
+                        "stage": "export_done",
+                        "progress": 1.0,
+                        "message": f"Экспортировано: {clip_count_text(len(files))}",
+                        "file": str(files[-1]) if files else "",
+                    }
+                )
+            return ExportResult(files=files, export_id=record.id, warnings=warnings)
+        except (InterruptedError, KeyboardInterrupt):
+            self.db.update_export(
+                record.id,
+                status="cancelled",
+                error="Экспорт отменён пользователем",
+                files=[str(p) for p in files],
+                finished_at=utc_now(),
+            )
+            raise
+        except Exception as exc:
+            log.exception("Export failed")
+            self.db.update_export(
+                record.id,
+                status="error",
+                error=str(exc)[:1000],
+                files=[str(p) for p in files],
+                finished_at=utc_now(),
+            )
+            if isinstance(exc, ExportError):
+                raise
+            raise ExportError(
+                "Не удалось экспортировать клип.",
+                hint="Проверьте свободное место и попробуйте снова.",
+                details=str(exc),
+            ) from exc
+
+    def render_preview(
+        self,
+        project: ProjectRecord,
+        clip: ClipRecord,
+        options: ExportOptions | None = None,
+        *,
+        progress: ProgressCallback | None = None,
+        cancel: Event | None = None,
+    ) -> Path:
+        """Render a compact vertical preview for the player/editor."""
+        bundle = self._load_bundle(project)
+        options = options or ExportOptions(preset_id=project.preset_id)
+        preview_dir = data_root() / "cache" / "previews" / project.id
+        preview_dir.mkdir(parents=True, exist_ok=True)
+        target = preview_dir / f"{clip.id}_preview.mp4"
+        preview_options = ExportOptions(
+            preset_id=options.preset_id,
+            width=540,
+            height=960,
+            fps=min(30, options.fps),
+            video_bitrate="3M",
+            audio_bitrate="128k",
+            crop_mode=clip.crop_mode or options.crop_mode,
+            subtitles=options.subtitles,
+            subtitle_style=options.subtitle_style,
+            subtitle_position=options.subtitle_position,
+            normalize_audio=options.normalize_audio,
+            output_dir=str(preview_dir),
+            filename_template=target.stem,
+            make_thumbnail=False,
+        )
+        preset = get_preset(preview_options.preset_id)
+
+        def _preview_progress(fraction: float, message: str):
+            if progress:
+                progress({"progress": fraction, "message": message, "stage": "preview"})
+
+        result = self._export_one(
+            project,
+            clip,
+            bundle,
+            preview_options,
+            preset,
+            preview_dir,
+            0,
+            _preview_progress,
+            cancel,
+            Event(),
+            exact_output=target,
+            quiet=True,
+        )
+        clip.preview_path = str(result)
+        self.db.update_clip(clip)
+        return result
+
+    # ------------------------------------------------------------------
+    # Single clip rendering
+    # ------------------------------------------------------------------
+    def _export_one(
+        self,
+        project: ProjectRecord,
+        clip: ClipRecord,
+        bundle: AnalysisBundle,
+        options: ExportOptions,
+        preset,
+        output_dir: Path,
+        index: int,
+        progress: Callable[[float, str], None] | None,
+        cancel: Event | None,
+        pause: Event | None,
+        *,
+        exact_output: Path | None = None,
+        quiet: bool = False,
+    ) -> Path:
+        ffmpeg = find_ffmpeg()
+        if not ffmpeg:
+            from ..errors import FFmpegNotFoundError
+
+            raise FFmpegNotFoundError()
+        source = Path(project.source_path)
+        start = max(0.0, min(clip.start, max(0.0, bundle.media.duration - 0.5)))
+        end = min(bundle.media.duration, max(start + 1.0, clip.end))
+        duration = max(0.5, end - start)
+        width = int(options.width)
+        height = int(options.height)
+        width += width % 2
+        height += height % 2
+        fps = max(15, min(60, int(options.fps or preset.fps)))
+        temp = Path(tempfile.mkdtemp(prefix="drearcut_export_", dir=str(temp_dir())))
+        output = exact_output or self._resolve_output_path(output_dir, project, clip, options, index)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        if exact_output and output.exists():
+            output.unlink(missing_ok=True)
+        process: subprocess.Popen | None = None
+        capture: cv2.VideoCapture | None = None
+        try:
+            self._check_cancel(cancel)
+            self._wait(pause, cancel)
+            if progress:
+                progress(0.01, "Подготовка кадров клипа")
+            clip_video = temp / "source_clip.mp4"
+            self._extract_clip(ffmpeg, source, start, duration, clip_video, cancel)
+            capture = cv2.VideoCapture(str(clip_video))
+            if not capture.isOpened():
+                raise ExportError("Не удалось открыть подготовленный фрагмент видео.")
+            source_width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+            source_height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+            source_fps = float(capture.get(cv2.CAP_PROP_FPS) or 25.0)
+            if source_width <= 1 or source_height <= 1:
+                raise ExportError("Видеофрагмент не содержит корректного видеокадра.")
+
+            if progress:
+                progress(0.04, "Анализ композиции и лиц")
+            crop_mode = clip.crop_mode if clip.crop_mode in ("auto", "center", "fit_blur", "blur") else options.crop_mode
+            if options.crop_mode in ("fit_blur", "blur") and clip.crop_mode == "auto":
+                crop_mode = "fit_blur"
+            if clip.crop_mode in ("manual", "static"):
+                crop_mode = "center"
+            crop_samples: list[FrameSample] = []
+            if crop_mode not in ("fit_blur", "blur") and options.crop_mode != "fit_blur":
+                try:
+                    crop_samples = self.vision.generate_crop_samples(
+                        source, start, end, sample_fps=3.0, cancel=cancel
+                    )
+                except Exception:
+                    log.debug("Crop sampling failed; using static centre", exc_info=True)
+            plan = build_crop_plan(
+                crop_samples,
+                duration,
+                source_width,
+                source_height,
+                width,
+                height,
+                mode="fit_blur" if crop_mode in ("fit_blur", "blur") else crop_mode,
+                manual_center=clip.crop_center,
+                zoom=clip.crop_zoom,
+            )
+            if plan.mode == "fit_blur":
+                crop_mode = "fit_blur"
+            else:
+                crop_mode = plan.mode
+
+            subtitle_file = None
+            cues_present = bool(options.subtitles and bundle.transcription.segments)
+            if cues_present:
+                if progress:
+                    progress(0.06, "Создание субтитров")
+                subtitle_file = self._make_subtitles(temp, bundle.transcription, clip, options, crop_samples)
+                if subtitle_file is None:
+                    cues_present = False
+
+            total_frames = max(1, int(math.ceil(duration * fps)))
+            command = [
+                str(ffmpeg),
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-nostdin",
+                "-y",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "bgr24",
+                "-s",
+                f"{width}x{height}",
+                "-r",
+                str(fps),
+                "-i",
+                "pipe:0",
+                "-ss",
+                f"{start:.3f}",
+                "-t",
+                f"{duration:.3f}",
+                "-i",
+                str(source),
+            ]
+            command += ["-map", "0:v:0"]
+            has_audio = bool(bundle.media.has_audio)
+            if has_audio:
+                command += ["-map", "1:a:0"]
+            filters = []
+            if cues_present and subtitle_file:
+                filters.append(f"ass={subtitle_file.name}")
+            fade_out_start = max(0.01, duration - 0.10)
+            filters.append(f"fade=t=in:st=0:d=0.06")
+            filters.append(f"fade=t=out:st={fade_out_start:.3f}:d=0.10")
+            command += ["-vf", ",".join(filters)]
+            if has_audio:
+                audio_filter = "aresample=async=1:first_pts=0"
+                if options.normalize_audio:
+                    audio_filter = "loudnorm=I=-14:LRA=11:TP=-1.5," + audio_filter
+                command += ["-af", audio_filter, "-c:a", "aac", "-b:a", options.audio_bitrate, "-ar", "48000", "-ac", "2"]
+            command += [
+                "-c:v",
+                "libx264",
+                "-preset",
+                "medium",
+                "-crf",
+                "18",
+                "-b:v",
+                options.video_bitrate,
+                "-maxrate",
+                options.video_bitrate,
+                "-bufsize",
+                _double_bitrate(options.video_bitrate),
+                "-pix_fmt",
+                "yuv420p",
+                "-profile:v",
+                "high",
+                "-level",
+                "4.1",
+                "-r",
+                str(fps),
+                "-t",
+                f"{duration:.3f}",
+                "-movflags",
+                "+faststart",
+                str(output),
+            ]
+            encoding_log = temp / "ffmpeg_encode.log"
+            with encoding_log.open("w", encoding="utf-8", errors="replace") as err_handle:
+                process = subprocess.Popen(
+                    command,
+                    cwd=str(temp),
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.DEVNULL,
+                    stderr=err_handle,
+                    creationflags=_no_window_flags(),
+                )
+                assert process.stdin is not None
+                frame_index = 0
+                target_time = 0.0
+                last_progress = 0.0
+                last_frame = None
+                source_frame_index = 0
+                while True:
+                    self._check_cancel(cancel)
+                    self._wait(pause, cancel)
+                    if frame_index >= total_frames:
+                        break
+                    ok, frame = capture.read()
+                    if not ok or frame is None:
+                        if last_frame is None:
+                            break
+                        # Hold the final frame for the remaining few target ticks.
+                        while frame_index < total_frames:
+                            out = self._render_frame(last_frame, plan, crop_mode, width, height, time_seconds=duration)
+                            process.stdin.write(out.tobytes())
+                            frame_index += 1
+                        break
+                    last_frame = frame
+                    source_time = source_frame_index / max(1.0, source_fps)
+                    source_frame_index += 1
+                    if source_time + 1.0 / max(1.0, source_fps) < target_time:
+                        continue
+                    out = self._render_frame(last_frame, plan, crop_mode, width, height, time_seconds=target_time)
+                    try:
+                        process.stdin.write(out.tobytes())
+                    except (BrokenPipeError, OSError) as exc:
+                        break
+                    frame_index += 1
+                    target_time = frame_index / fps
+                    now = time.monotonic()
+                    if progress and (now - last_progress > 0.2 or frame_index >= total_frames):
+                        fraction = 0.07 + 0.88 * frame_index / max(1, total_frames)
+                        progress(min(0.955, fraction), "Рендеринг вертикального видео")
+                        last_progress = now
+                try:
+                    process.stdin.close()
+                except Exception:
+                    pass
+                returncode = process.wait(timeout=max(90, int(duration * 4)))
+                process = None
+            if returncode != 0:
+                tail = _read_tail(encoding_log)
+                raise ExportError(
+                    "FFmpeg не смог закодировать клип.",
+                    hint="Попробуйте отключить субтитры или выбрать другой пресет.",
+                    details=tail,
+                )
+            if not output.is_file() or output.stat().st_size < 1024:
+                raise ExportError("Файл экспорта не создан.")
+            if progress:
+                progress(0.98, "Проверка готового файла")
+            self._verify_output(output)
+            if not quiet:
+                log.info(
+                    "Exported clip '%s' (%.1fs) -> %s [%s, subtitles=%s]",
+                    clip.title,
+                    duration,
+                    output,
+                    crop_mode,
+                    cues_present,
+                )
+            if progress:
+                progress(1.0, "Клип готов")
+            return output
+        except Exception:
+            if process is not None:
+                try:
+                    process.kill()
+                except Exception:
+                    pass
+            output.unlink(missing_ok=True)
+            raise
+        finally:
+            if capture is not None:
+                capture.release()
+            if process is not None:
+                try:
+                    process.kill()
+                except Exception:
+                    pass
+            shutil.rmtree(temp, ignore_errors=True)
+
+    def _render_frame(
+        self,
+        frame: np.ndarray,
+        plan: CropPlan,
+        crop_mode: str,
+        target_w: int,
+        target_h: int,
+        *,
+        time_seconds: float,
+    ) -> np.ndarray:
+        source_h, source_w = frame.shape[:2]
+        if crop_mode == "fit_blur":
+            background = _cover_resize(frame, target_w, target_h)
+            background = cv2.GaussianBlur(background, (0, 0), sigmaX=28, sigmaY=28)
+            background = cv2.convertScaleAbs(background, alpha=0.42, beta=0)
+            x, y, fw, fh = fit_rect(source_w, source_h, target_w, target_h, "contain")
+            foreground = cv2.resize(frame, (fw, fh), interpolation=cv2.INTER_LANCZOS4)
+            canvas = background
+            canvas[y : y + fh, x : x + fw] = foreground
+            return canvas
+        crop_w, crop_h = plan.base_crop
+        cx, cy = plan.centre_at(time_seconds)
+        cw = max(2, min(source_w, int(round(crop_w))))
+        ch = max(2, min(source_h, int(round(crop_h))))
+        if cw > source_w:
+            cw = source_w
+        if ch > source_h:
+            ch = source_h
+        x0 = int(round(cx * source_w - cw / 2.0))
+        y0 = int(round(cy * source_h - ch / 2.0))
+        x0 = max(0, min(source_w - cw, x0))
+        y0 = max(0, min(source_h - ch, y0))
+        cropped = frame[y0 : y0 + ch, x0 : x0 + cw]
+        if cropped.size == 0:
+            cropped = frame
+        return cv2.resize(cropped, (target_w, target_h), interpolation=cv2.INTER_LANCZOS4)
+
+    # ------------------------------------------------------------------
+    # Helpers
+    # ------------------------------------------------------------------
+    def _extract_clip(
+        self,
+        ffmpeg: Path,
+        source: Path,
+        start: float,
+        duration: float,
+        target: Path,
+        cancel: Event | None,
+    ) -> None:
+        self._check_cancel(cancel)
+        command = [
+            str(ffmpeg),
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-y",
+            "-ss",
+            f"{start:.3f}",
+            "-i",
+            str(source),
+            "-t",
+            f"{duration:.3f}",
+            "-an",
+            "-sn",
+            "-dn",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-crf",
+            "12",
+            "-pix_fmt",
+            "yuv420p",
+            str(target),
+        ]
+        log_file = target.with_suffix(".log")
+        with log_file.open("w", encoding="utf-8", errors="replace") as err:
+            try:
+                process = subprocess.run(
+                    command,
+                    stdout=subprocess.DEVNULL,
+                    stderr=err,
+                    timeout=max(60, int(duration * 2.5 + 40)),
+                    creationflags=_no_window_flags(),
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise ExportError("Подготовка фрагмента заняла слишком много времени.") from exc
+        if process.returncode != 0 or not target.is_file():
+            raise ExportError(
+                "Не удалось вырезать фрагмент из исходного видео.",
+                details=_read_tail(log_file),
+            )
+        log_file.unlink(missing_ok=True)
+
+    def _make_subtitles(
+        self,
+        temp: Path,
+        transcription: TranscriptionResult,
+        clip: ClipRecord,
+        options: ExportOptions,
+        crop_samples: Sequence[FrameSample],
+    ) -> Path | None:
+        try:
+            from .subtitles import SubtitleRenderOptions, build_subtitles
+
+            margin = 150 if options.subtitle_position != "top" else 130
+            subtitle_options = SubtitleRenderOptions(
+                width=max(360, options.width),
+                height=max(640, options.height),
+                style=options.subtitle_style,
+                position=options.subtitle_position,
+                margin_v=margin,
+                karaoke=True,
+                highlight_keywords=True,
+            )
+            target = temp / "subtitles.ass"
+            built = build_subtitles(
+                transcription,
+                clip.start,
+                clip.end,
+                target,
+                options=subtitle_options,
+                frame_samples=list(crop_samples),
+                fmt="ass",
+            )
+            target = Path(built)
+            if not target.is_file() or target.stat().st_size < 50:
+                return None
+            if target.parent != temp:
+                shutil.copy2(target, temp / "subtitles.ass")
+                target = temp / "subtitles.ass"
+            return target
+        except Exception as exc:
+            log.warning("Subtitle generation failed: %s", exc, exc_info=True)
+            raise ExportError(
+                "Не удалось создать субтитры для клипа.",
+                hint="Отключите субтитры для этого экспорта или проверьте транскрипт.",
+                details=str(exc),
+            ) from exc
+
+    def _load_bundle(self, project: ProjectRecord) -> AnalysisBundle:
+        if not project.analysis_json:
+            raise ProjectError("В проекте нет результатов анализа.")
+        try:
+            return AnalysisBundle.from_dict(json.loads(project.analysis_json))
+        except Exception as exc:
+            raise ProjectError("Сохранённый анализ проекта повреждён.") from exc
+
+    def _resolve_output_path(
+        self,
+        output_dir: Path,
+        project: ProjectRecord,
+        clip: ClipRecord,
+        options: ExportOptions,
+        index: int,
+    ) -> Path:
+        template = options.filename_template or "{index:02d}_{title}"
+        title = safe_filename(clip.title or "clip")
+        try:
+            base = template.format(
+                index=index + 1,
+                title=title,
+                score=clip.total_score,
+                duration=int(round(clip.duration)),
+                project=safe_filename(project.display_name),
+            )
+        except Exception:
+            base = f"{index + 1:02d}_{title}"
+        base = safe_filename(base, 90)
+        if not base.lower().endswith(".mp4"):
+            base += ".mp4"
+        return unique_path(output_dir / base)
+
+    def _verify_output(self, output: Path) -> None:
+        try:
+            capture = cv2.VideoCapture(str(output))
+            opened = capture.isOpened()
+            width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH))
+            height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
+            frames = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
+            capture.release()
+            if not opened or width < 100 or height < 100 or frames < 2:
+                raise ExportError("Готовый файл не прошёл проверку.")
+        except ExportError:
+            raise
+        except Exception as exc:
+            raise ExportError("Не удалось проверить готовый файл.", details=str(exc)) from exc
+
+    def _wait(self, pause: Event | None, cancel: Event | None) -> None:
+        while pause is not None and pause.is_set():
+            self._check_cancel(cancel)
+            time.sleep(0.15)
+        self._check_cancel(cancel)
+
+    @staticmethod
+    def _check_cancel(cancel: Event | None) -> None:
+        if cancel is not None and cancel.is_set():
+            raise InterruptedError("Экспорт отменён")
+
+
+def _read_tail(path: Path, lines: int = 50) -> str:
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as handle:
+            return "".join(handle.readlines()[-lines:]).strip()
+    except Exception:
+        return ""
+
+
+def _cover_resize(frame: np.ndarray, width: int, height: int) -> np.ndarray:
+    h, w = frame.shape[:2]
+    scale = max(width / max(1, w), height / max(1, h))
+    nw = max(2, int(round(w * scale)))
+    nh = max(2, int(round(h * scale)))
+    resized = cv2.resize(frame, (nw, nh), interpolation=cv2.INTER_LANCZOS4)
+    x0 = max(0, (nw - width) // 2)
+    y0 = max(0, (nh - height) // 2)
+    return resized[y0 : y0 + height, x0 : x0 + width]
+
+
+def _double_bitrate(bitrate: str) -> str:
+    match = re.match(r"(\d+(?:\.\d+)?)([MkK]?)", str(bitrate or "8M"))
+    if not match:
+        return "16M"
+    value = float(match.group(1))
+    unit = match.group(2) or "M"
+    doubled = value * 2
+    return f"{doubled:g}{unit}"
+
+
+def parse_bitrate(bitrate: str) -> int:
+    match = re.match(r"(\d+(?:\.\d+)?)([MkK]?)", str(bitrate or "8M"))
+    if not match:
+        return 8_000_000
+    value = float(match.group(1))
+    unit = match.group(2).upper()
+    return int(value * (1_000_000 if unit == "M" else 1_000 if unit == "K" else 1))

@@ -1,0 +1,8 @@
+haarcascade_frontalface_default.xml
+
+Source: OpenCV 4.14.0 (opencv-python 4.14.0.94), cv2/data.
+Used by DrearCut AI for face detection during automatic vertical framing.
+
+OpenCV is distributed under the Apache License 2.0:
+https://github.com/opencv/opencv/blob/4.x/LICENSE
+https://opencv.org/license/

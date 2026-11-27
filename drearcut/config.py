@@ -57,6 +57,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "audio_bitrate": "192k",
         "crop_mode": "auto",
         "subtitles": True,
+        "save_srt": True,
+        "save_metadata": True,
         "subtitle_style": "neon",
         "subtitle_position": "auto",
         "normalize_audio": True,

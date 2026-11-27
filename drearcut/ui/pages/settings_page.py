@@ -29,6 +29,7 @@ from ...core.database import Database
 from ...core.download_utils import free_space_bytes
 from ...core.hardware import detect_hardware
 from ...core.model_manager import ModelManager, WHISPER_CATALOG
+from ...links import DONATION_URL
 from ...paths import data_root, logs_dir
 from .. import theme
 from ..dialogs import ConfirmDialog, show_about, show_error
@@ -240,6 +241,10 @@ class SettingsPage(QWidget):
         export_layout.addLayout(export_grid)
         self.subtitles_checkbox = QCheckBox("Добавлять субтитры по умолчанию")
         export_layout.addWidget(self.subtitles_checkbox)
+        self.srt_checkbox = QCheckBox("Сохранять SRT рядом с видео")
+        export_layout.addWidget(self.srt_checkbox)
+        self.metadata_checkbox = QCheckBox("Сохранять описание и хештеги (.txt)")
+        export_layout.addWidget(self.metadata_checkbox)
         self.normalize_checkbox = QCheckBox("Нормализовать громкость до −14 LUFS")
         export_layout.addWidget(self.normalize_checkbox)
         layout.addWidget(export_card)
@@ -301,6 +306,13 @@ class SettingsPage(QWidget):
         about_sub.setObjectName("tinyMuted")
         about_text.addWidget(about_sub)
         about_layout.addLayout(about_text, 1)
+        support_button = QPushButton("♥ Поддержать проект")
+        support_button.setCursor(Qt.PointingHandCursor)
+        support_button.setToolTip("Открыть DonationAlerts и поддержать разработку")
+        support_button.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl(DONATION_URL))
+        )
+        about_layout.addWidget(support_button)
         about_button = QPushButton("О приложении")
         about_button.setCursor(Qt.PointingHandCursor)
         about_button.clicked.connect(lambda: show_about(self, __version__))
@@ -345,6 +357,10 @@ class SettingsPage(QWidget):
         set_combo(self.fps_combo, int(settings.get("export.fps", 30)))
         self.output_edit.setText(str(settings.get("export.output_dir", "") or ""))
         self.subtitles_checkbox.setChecked(bool(settings.get("export.subtitles", True)))
+        self.srt_checkbox.setChecked(bool(settings.get("export.save_srt", True)))
+        self.metadata_checkbox.setChecked(
+            bool(settings.get("export.save_metadata", True))
+        )
         self.normalize_checkbox.setChecked(
             bool(settings.get("export.normalize_audio", True))
         )
@@ -433,6 +449,8 @@ class SettingsPage(QWidget):
                 "fps": int(self.fps_combo.currentData()),
                 "output_dir": self.output_edit.text().strip(),
                 "subtitles": self.subtitles_checkbox.isChecked(),
+                "save_srt": self.srt_checkbox.isChecked(),
+                "save_metadata": self.metadata_checkbox.isChecked(),
                 "normalize_audio": self.normalize_checkbox.isChecked(),
             },
         }

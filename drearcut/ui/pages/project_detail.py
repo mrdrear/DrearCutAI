@@ -6,6 +6,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
+    QApplication,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -19,7 +20,13 @@ from PySide6.QtWidgets import (
 
 from ...config import get_settings
 from ...core.database import Database
-from ...core.models import ClipRecord, ProjectRecord, format_duration, plural_ru
+from ...core.models import (
+    ClipRecord,
+    ProjectRecord,
+    clip_hashtags,
+    format_duration,
+    plural_ru,
+)
 from .. import theme
 from ..dialogs import ConfirmDialog, show_error
 from ..queue_service import AnalysisQueue, queue_status_text
@@ -307,6 +314,9 @@ class ProjectDetailPage(QWidget):
                 row.exportRequested.connect(self._export_clip)
                 row.previewRequested.connect(self._preview_clip)
                 row.feedbackChanged.connect(self._feedback)
+                row.deleteRequested.connect(self._delete_clip)
+                row.duplicateRequested.connect(self._duplicate_clip)
+                row.copyRequested.connect(self._copy_clip)
                 self.clip_layout.addWidget(row)
                 self._rows.append(row)
         has_analysis = bool(self.project and self.project.status in ("ready", "error"))
@@ -413,6 +423,60 @@ class ProjectDetailPage(QWidget):
 
     def _preview_clip(self, clip_id: str) -> None:
         self.previewClipRequested.emit(self.project_id, clip_id)
+
+    def _delete_clip(self, clip_id: str) -> None:
+        clip = self.db.get_clip(clip_id)
+        if clip is None:
+            self.refresh()
+            return
+        dialog = ConfirmDialog(
+            "Удалить клип?",
+            f"«{clip.title or 'Без названия'}» будет удалён из проекта. "
+            "Это действие нельзя отменить.",
+            "Удалить",
+            danger=True,
+            parent=self,
+        )
+        if dialog.exec() != ConfirmDialog.Accepted:
+            return
+        try:
+            self.db.delete_clip(clip_id)
+        except Exception as exc:
+            show_error(self, exc, title="Не удалось удалить клип")
+            return
+        self.refresh()
+        self.projectUpdated.emit()
+        self.notify.emit("Клип удалён", clip.title or "Без названия", "success")
+
+    def _duplicate_clip(self, clip_id: str) -> None:
+        try:
+            new_clip = self.db.duplicate_clip(clip_id)
+        except Exception as exc:
+            show_error(self, exc, title="Не удалось дублировать клип")
+            return
+        if new_clip is None:
+            self.notify.emit("Клип не найден", "Обновите список клипов.", "warning")
+            return
+        self.refresh()
+        self.projectUpdated.emit()
+        self.notify.emit("Клип дублирован", new_clip.title, "success")
+
+    def _copy_clip(self, clip_id: str) -> None:
+        clip = self.db.get_clip(clip_id)
+        if clip is None:
+            return
+        lines = [clip.title.strip() or "Без названия"]
+        if clip.summary.strip():
+            lines += ["", clip.summary.strip()]
+        tags = clip_hashtags(clip)
+        if tags:
+            lines += ["", " ".join(tags)]
+        QApplication.clipboard().setText("\n".join(lines))
+        self.notify.emit(
+            "Скопировано",
+            "Заголовок, описание и хештеги в буфере обмена.",
+            "success",
+        )
 
     def _export_all(self) -> None:
         if not self._clips:

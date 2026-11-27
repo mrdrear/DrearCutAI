@@ -593,6 +593,8 @@ class ExportOptions(SerializableMixin):
     subtitle_position: str = "auto"
     normalize_audio: bool = True
     burn_subtitles: bool = True
+    save_srt: bool = False
+    save_metadata: bool = False
     output_dir: str = ""
     filename_template: str = "{index:02d}_{title}"
     make_thumbnail: bool = True
@@ -656,6 +658,18 @@ def plural_ru(count: int, one: str, few: str, many: str) -> str:
 def clip_count_text(count: int) -> str:
     value = max(0, int(count))
     return f"{value} {plural_ru(value, 'клип', 'клипа', 'клипов')}"
+
+
+def clip_hashtags(clip: ClipRecord) -> list[str]:
+    """Return clip tags as platform-ready hashtags."""
+    hashtags: list[str] = []
+    for tag in clip.tags:
+        clean = "".join(
+            ch for ch in str(tag).strip() if ch.isalnum() or ch in "_-"
+        )
+        if clean:
+            hashtags.append("#" + clean)
+    return hashtags
 
 
 def parse_timecode(value: str) -> float:

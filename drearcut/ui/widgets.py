@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMenu,
     QPushButton,
     QSizePolicy,
     QVBoxLayout,
@@ -419,6 +420,9 @@ class ClipRow(QFrame):
     exportRequested = Signal(str)
     previewRequested = Signal(str)
     feedbackChanged = Signal(str, int)
+    deleteRequested = Signal(str)
+    duplicateRequested = Signal(str)
+    copyRequested = Signal(str)
 
     def __init__(self, clip: ClipRecord, parent: QWidget | None = None):
         super().__init__(parent)
@@ -522,8 +526,31 @@ class ClipRow(QFrame):
         export.setCursor(Qt.PointingHandCursor)
         export.clicked.connect(lambda: self.exportRequested.emit(clip.id))
         action_row.addWidget(export)
+        more = QPushButton("⋯")
+        more.setObjectName("iconButton")
+        more.setToolTip("Ещё действия")
+        more.setFixedSize(30, 30)
+        more.clicked.connect(self._show_menu)
+        action_row.addWidget(more)
         side.addLayout(action_row)
         outer.addLayout(side, 0)
+
+    def _show_menu(self) -> None:
+        menu = QMenu(self)
+        copy_action = menu.addAction("Копировать заголовок и хештеги")
+        copy_action.triggered.connect(lambda: self.copyRequested.emit(self.clip.id))
+        duplicate_action = menu.addAction("Дублировать клип")
+        duplicate_action.triggered.connect(
+            lambda: self.duplicateRequested.emit(self.clip.id)
+        )
+        menu.addSeparator()
+        delete_action = menu.addAction("Удалить клип…")
+        delete_action.triggered.connect(lambda: self.deleteRequested.emit(self.clip.id))
+        button = self.sender()
+        if isinstance(button, QPushButton):
+            menu.exec(button.mapToGlobal(QPoint(0, button.height())))
+        else:
+            menu.exec(self.mapToGlobal(QPoint(0, self.height())))
 
     def _like_clicked(self) -> None:
         self.feedbackChanged.emit(self.clip.id, 0 if self.clip.feedback > 0 else 1)

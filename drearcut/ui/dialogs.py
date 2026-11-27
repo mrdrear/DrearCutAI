@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .. import __version__
 from ..core.database import Database
 from ..core.download_utils import free_space_bytes
 from ..core.link_import import LinkVideoInfo, normalize_url, provider_label
@@ -47,6 +48,7 @@ from ..core.models import (
 )
 from ..core.presets import PRESET_MAP, get_preset, list_presets
 from ..errors import friendly_error
+from ..links import DONATION_URL, GITHUB_URL
 from ..paths import data_root, logs_dir
 from . import theme
 from .widgets import Badge, Card, ChipGroup, Divider, Thumbnail, format_bytes, section_header
@@ -1232,6 +1234,22 @@ class ExportDialog(QDialog):
         self.subtitles_checkbox = QCheckBox("Добавить субтитры")
         self.subtitles_checkbox.setChecked(bool(settings.get("export.subtitles", True)))
         subtitle_layout.addWidget(self.subtitles_checkbox)
+        self.srt_checkbox = QCheckBox("Сохранить SRT рядом с видео")
+        self.srt_checkbox.setToolTip(
+            "Отдельный файл субтитров пригодится для загрузки на платформы "
+            "или правки в другом редакторе."
+        )
+        self.srt_checkbox.setChecked(bool(settings.get("export.save_srt", True)))
+        subtitle_layout.addWidget(self.srt_checkbox)
+        self.metadata_checkbox = QCheckBox("Сохранить описание и хештеги (.txt)")
+        self.metadata_checkbox.setToolTip(
+            "Текстовый файл рядом с видео: заголовок, описание и хештеги — "
+            "удобно копировать при публикации."
+        )
+        self.metadata_checkbox.setChecked(
+            bool(settings.get("export.save_metadata", True))
+        )
+        subtitle_layout.addWidget(self.metadata_checkbox)
         subtitle_grid = QGridLayout()
         subtitle_grid.setHorizontalSpacing(12)
         subtitle_grid.setVerticalSpacing(10)
@@ -1380,6 +1398,8 @@ class ExportDialog(QDialog):
             audio_bitrate="192k",
             crop_mode=str(self.crop_combo.currentData()),
             subtitles=self.subtitles_checkbox.isChecked(),
+            save_srt=self.srt_checkbox.isChecked(),
+            save_metadata=self.metadata_checkbox.isChecked(),
             subtitle_style=str(self.style_combo.currentData()),
             subtitle_position=str(self.position_combo.currentData()),
             normalize_audio=self.normalize_checkbox.isChecked(),
@@ -1594,7 +1614,9 @@ class ExportHistoryDialog(QDialog):
 # ---------------------------------------------------------------------------
 # About
 # ---------------------------------------------------------------------------
-def show_about(parent: QWidget | None, version: str = "1.1.0") -> None:
+def show_about(
+    parent: QWidget | None, version: str = __version__
+) -> None:
     dialog = QDialog(parent)
     dialog.setWindowTitle("О DrearCut AI")
     dialog.setModal(True)
@@ -1620,14 +1642,32 @@ def show_about(parent: QWidget | None, version: str = "1.1.0") -> None:
         "поиск моментов, кадрирование и экспорт выполняются на этом компьютере. "
         "Видео и транскрипты не отправляются в интернет.\n\n"
         "Модели: Qwen3-VL (Apache-2.0), Whisper (MIT) · Движок llama.cpp · FFmpeg.\n"
-        "Данные приложения: " + str(data_root())
+        "Данные приложения: " + str(data_root()) + "\n\n"
+        "Проект бесплатный и открытый. Если он экономит вам время, поддержите "
+        "разработку — это помогает выпускать новые функции."
     )
     text.setWordWrap(True)
     text.setObjectName("muted")
     text.setAlignment(Qt.AlignCenter)
     layout.addWidget(text)
+    buttons = QHBoxLayout()
+    buttons.setSpacing(8)
+    github = QPushButton("GitHub")
+    github.setCursor(Qt.PointingHandCursor)
+    github.clicked.connect(
+        lambda: QDesktopServices.openUrl(QUrl(GITHUB_URL))
+    )
+    buttons.addWidget(github)
+    support = QPushButton("♥ Поддержать проект")
+    support.setProperty("variant", "primary")
+    support.setCursor(Qt.PointingHandCursor)
+    support.clicked.connect(
+        lambda: QDesktopServices.openUrl(QUrl(DONATION_URL))
+    )
+    buttons.addWidget(support)
     close = QPushButton("Закрыть")
-    close.setProperty("variant", "primary")
+    close.setCursor(Qt.PointingHandCursor)
     close.clicked.connect(dialog.accept)
-    layout.addWidget(close, 0, Qt.AlignHCenter)
+    buttons.addWidget(close)
+    layout.addLayout(buttons)
     dialog.exec()

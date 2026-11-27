@@ -22,6 +22,7 @@ from .models import (
     JobRecord,
     MediaInfo,
     ProjectRecord,
+    new_id,
     utc_now,
 )
 
@@ -476,6 +477,48 @@ class Database:
                 "WHERE id=?",
                 (project_id, project_id),
             )
+
+    def duplicate_clip(self, clip_id: str) -> ClipRecord | None:
+        """Copy a clip with new identity, keeping its content and crop settings."""
+        with self.connection() as conn:
+            row = conn.execute("SELECT * FROM clips WHERE id=?", (clip_id,)).fetchone()
+            if row is None:
+                return None
+            clip = self._clip_from_row(row)
+            project_id = clip.project_id
+            highest = conn.execute(
+                "SELECT COALESCE(MAX(ordinal), -1) FROM clips WHERE project_id=?",
+                (project_id,),
+            ).fetchone()[0]
+            clip.id = new_id("clip_")
+            clip.title = f"{clip.title or 'Без названия'} (копия)"
+            clip.ordinal = int(highest) + 1
+            clip.feedback = 0
+            clip.feedback_reasons = []
+            clip.feedback_note = ""
+            clip.created_at = utc_now()
+            clip.updated_at = clip.created_at
+            clip.duration = clip.duration_from_bounds
+            conn.execute(
+                """
+                INSERT INTO clips(
+                    id, project_id, ordinal, title, summary, explanation, category,
+                    tags_json, start, end, ai_start, ai_end, duration, emotion,
+                    surprise, interest, context_score, total_score, transcript,
+                    thumbnail_path, preview_path, subtitle_path, analysis_model,
+                    crop_mode, crop_center, crop_zoom, feedback, feedback_reasons_json,
+                    feedback_note, edited, created_at, updated_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                self._clip_params(clip),
+            )
+            conn.execute(
+                "UPDATE projects SET clip_count=(SELECT COUNT(*) FROM clips WHERE project_id=?), "
+                "updated_at=? WHERE id=?",
+                (project_id, utc_now(), project_id),
+            )
+        log.info("Duplicated clip %s -> %s", clip_id, clip.id)
+        return clip
 
     # ------------------------------------------------------------------
     # Feedback & preferences

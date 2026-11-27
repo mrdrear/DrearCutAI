@@ -1,0 +1,98 @@
+"""Capture documentation screenshots of the main pages.
+
+Run from the repository root:
+
+    python scripts/dev/capture_screenshots.py
+
+The window is rendered with the native Windows platform plugin (so text uses
+system fonts) but is never shown on screen. Results go to ``docs/screenshots``.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from drearcut.config import get_settings  # noqa: E402
+from drearcut.core.components import ComponentManager  # noqa: E402
+from drearcut.core.database import Database  # noqa: E402
+from drearcut.core.model_manager import ModelManager  # noqa: E402
+from drearcut.paths import data_root, ensure_layout  # noqa: E402
+from drearcut.ui import theme  # noqa: E402
+from drearcut.ui.main_window import MainWindow  # noqa: E402
+from drearcut.ui.queue_service import AnalysisQueue  # noqa: E402
+
+
+def capture(window: MainWindow, target: Path, name: str) -> None:
+    QTest.qWait(450)
+    pixmap = window.grab()
+    path = target / f"{name}.png"
+    pixmap.save(str(path), "PNG")
+    print(f"saved {path} ({pixmap.width()}x{pixmap.height()})")
+
+
+def main() -> int:
+    ensure_layout()
+    get_settings()
+    app = QApplication(sys.argv[:1])
+    app.setApplicationName("DrearCut AI")
+    theme.apply_theme(app)
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        # Work on a copy so documentation screenshots never expose real paths
+        # and never modify the user's projects.
+        source_db = data_root() / "drearcut.db"
+        db_path = Path(tmp) / "drearcut.db"
+        if source_db.is_file():
+            src = sqlite3.connect(source_db)
+            dst = sqlite3.connect(db_path)
+            try:
+                src.backup(dst)
+            finally:
+                dst.close()
+                src.close()
+        db = Database(db_path)
+        with db.connection() as conn:
+            conn.execute(
+                "UPDATE projects SET name=?, source_path=? WHERE id IN "
+                "(SELECT id FROM projects ORDER BY updated_at DESC LIMIT 1)",
+                ("Подкаст «Технологии» — выпуск 12", "C:\\Video\\podcast_12.mp4"),
+            )
+
+        window = MainWindow(
+            db, ModelManager(), ComponentManager(), AnalysisQueue(db)
+        )
+        window.setAttribute(Qt.WA_DontShowOnScreen, True)
+        window.resize(1440, 900)
+        window.show()
+        QTest.qWait(400)
+
+        target = ROOT / "docs" / "screenshots"
+        target.mkdir(parents=True, exist_ok=True)
+
+        for key in ("home", "projects", "models", "settings"):
+            window.navigate(key)
+            capture(window, target, key)
+
+        projects = db.list_projects()
+        if projects:
+            window.open_project(projects[0].id)
+            # Let the “source file missing” toast fade out for a clean shot.
+            QTest.qWait(4800)
+            capture(window, target, "project")
+
+        window.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

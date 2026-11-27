@@ -37,6 +37,7 @@ from .models import (
     TranscriptionResult,
     clamp,
     clip_count_text,
+    clip_hashtags,
     utc_now,
 )
 from .presets import get_preset
@@ -519,6 +520,12 @@ class ExportService:
             if progress:
                 progress(0.98, "Проверка готового файла")
             self._verify_output(output)
+            if options.save_srt and bundle.transcription.segments:
+                self._write_srt_sidecar(
+                    output, bundle.transcription, clip, options, crop_samples
+                )
+            if options.save_metadata:
+                self._write_metadata_sidecar(output, clip)
             if not quiet:
                 log.info(
                     "Exported clip '%s' (%.1fs) -> %s [%s, subtitles=%s]",
@@ -689,6 +696,62 @@ class ExportService:
                 hint="Отключите субтитры для этого экспорта или проверьте транскрипт.",
                 details=str(exc),
             ) from exc
+
+    @staticmethod
+    def _write_metadata_sidecar(video: Path, clip: ClipRecord) -> None:
+        """Write title, description and hashtags next to the video."""
+        try:
+            title = (clip.title or "").strip() or "Без названия"
+            summary = (clip.summary or "").strip()
+            hashtags = clip_hashtags(clip)
+            lines = [title]
+            if summary:
+                lines += ["", summary]
+            if hashtags:
+                lines += ["", " ".join(hashtags)]
+            target = video.with_suffix(".txt")
+            target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            log.info("Saved metadata sidecar: %s", target)
+        except Exception as exc:
+            log.warning(
+                "Could not save metadata sidecar: %s", exc, exc_info=True
+            )
+
+    @staticmethod
+    def _write_srt_sidecar(
+        video: Path,
+        transcription: TranscriptionResult,
+        clip: ClipRecord,
+        options: ExportOptions,
+        crop_samples: Sequence[FrameSample],
+    ) -> None:
+        """Write an SRT next to the video without failing the main export."""
+        try:
+            from .subtitles import SubtitleRenderOptions, build_subtitles
+
+            margin = 150 if options.subtitle_position != "top" else 130
+            subtitle_options = SubtitleRenderOptions(
+                width=max(360, options.width),
+                height=max(640, options.height),
+                style=options.subtitle_style,
+                position=options.subtitle_position,
+                margin_v=margin,
+                karaoke=True,
+                highlight_keywords=True,
+            )
+            target = video.with_suffix(".srt")
+            build_subtitles(
+                transcription,
+                clip.start,
+                clip.end,
+                target,
+                options=subtitle_options,
+                frame_samples=list(crop_samples),
+                fmt="srt",
+            )
+            log.info("Saved SRT sidecar: %s", target)
+        except Exception as exc:
+            log.warning("Could not save SRT sidecar: %s", exc, exc_info=True)
 
     def _load_bundle(self, project: ProjectRecord) -> AnalysisBundle:
         if not project.analysis_json:

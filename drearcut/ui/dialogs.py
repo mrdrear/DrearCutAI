@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import logging
 from pathlib import Path
 from typing import Any, Callable
@@ -36,12 +37,14 @@ from PySide6.QtWidgets import (
 )
 
 from .. import __version__
+from ..config import get_settings
 from ..core.database import Database
 from ..core.download_utils import free_space_bytes
 from ..core.link_import import LinkVideoInfo, normalize_url, provider_label
 from ..core.model_manager import ModelManager, VLM_CATALOG, WHISPER_CATALOG
 from ..core.encoders import ENCODER_CHOICES
 from ..core.models import (
+    AnalysisBundle,
     ClipRecord,
     ExportOptions,
     ProjectRecord,
@@ -50,10 +53,18 @@ from ..core.models import (
     format_duration,
 )
 from ..core.presets import PRESET_MAP, get_preset, list_presets
+from ..core.subtitle_track import (
+    delete_clip_cues,
+    load_clip_cues,
+    save_clip_cues,
+    shift_cues,
+)
+from ..core.subtitles import SubtitleCue, SubtitleRenderOptions, build_cues
 from ..errors import friendly_error
 from ..links import DONATION_URL, GITHUB_URL
 from ..paths import data_root, logs_dir
 from . import theme
+from .subtitle_editor import SubtitleEditorDialog
 from .timeline import TimelineWidget, format_clock
 from .widgets import Badge, Card, ChipGroup, Divider, Thumbnail, format_bytes, section_header
 
@@ -847,6 +858,8 @@ class ClipEditorDialog(QDialog):
         self.project = project
         self.original = clip
         self.clip = ClipRecord.from_dict(clip.to_dict())
+        self._subtitle_cues: list[SubtitleCue] | None = None
+        self._subtitle_origin = self.clip.start
         self.setWindowTitle("Редактирование клипа")
         self.setModal(True)
         self.resize(820, 860)
@@ -978,6 +991,21 @@ class ClipEditorDialog(QDialog):
         self.preview_hint.setObjectName("tinyMuted")
         self.preview_hint.setWordWrap(True)
         preview_layout.addWidget(self.preview_hint)
+        subtitle_row = QHBoxLayout()
+        subtitle_row.setSpacing(9)
+        self.subtitle_button = QPushButton("Субтитры…")
+        self.subtitle_button.setCursor(Qt.PointingHandCursor)
+        self.subtitle_button.setToolTip(
+            "Отредактировать текст и время реплик этого клипа. "
+            "Изменения сохранятся вместе с клипом."
+        )
+        self.subtitle_button.clicked.connect(self._open_subtitles)
+        subtitle_row.addWidget(self.subtitle_button)
+        self.subtitle_state = QLabel("")
+        self.subtitle_state.setObjectName("tinyMuted")
+        self.subtitle_state.setWordWrap(True)
+        subtitle_row.addWidget(self.subtitle_state, 1)
+        preview_layout.addLayout(subtitle_row)
         self.preview_error = QLabel("")
         self.preview_error.setObjectName("dangerText")
         self.preview_error.setWordWrap(True)
@@ -1156,6 +1184,7 @@ class ClipEditorDialog(QDialog):
             context=Qt.WidgetWithChildrenShortcut,
         )
         self._update_duration()
+        self._refresh_subtitle_state()
         if self.preview_available:
             self.player.setSource(
                 QUrl.fromLocalFile(str(Path(project.source_path)))
@@ -1367,6 +1396,118 @@ class ClipEditorDialog(QDialog):
         self.like_button.setChecked(value > 0)
         self.dislike_button.setChecked(value < 0)
 
+    # ------------------------------------------------------------------
+    # Subtitles
+    # ------------------------------------------------------------------
+    def _project_transcription(self):
+        if not self.project.analysis_json:
+            return None
+        try:
+            bundle = AnalysisBundle.from_dict(
+                json.loads(self.project.analysis_json)
+            )
+            return bundle.transcription
+        except Exception:
+            log.debug("Could not read project transcription", exc_info=True)
+            return None
+
+    def _auto_cues(self, start: float, end: float) -> list[SubtitleCue] | None:
+        transcription = self._project_transcription()
+        if transcription is None or not transcription.segments:
+            return None
+        settings = get_settings()
+        options = SubtitleRenderOptions(
+            width=max(360, int(settings.get("export.width", 1080))),
+            height=max(640, int(settings.get("export.height", 1920))),
+            style=str(settings.get("export.subtitle_style", "neon")),
+            position=str(settings.get("export.subtitle_position", "auto")),
+            karaoke=False,
+        )
+        try:
+            return build_cues(transcription, start, end, options)
+        except Exception:
+            log.warning("Could not build subtitle cues", exc_info=True)
+            return []
+
+    def _open_subtitles(self) -> None:
+        start = self.start_spin.value()
+        end = self.end_spin.value()
+        duration = max(0.5, end - start)
+        auto_cues = self._auto_cues(start, end)
+        if self._subtitle_cues is not None:
+            cues = shift_cues(
+                self._subtitle_cues,
+                self._subtitle_origin - start,
+                duration,
+            )
+        else:
+            stored = load_clip_cues(self.clip.subtitle_path)
+            if stored:
+                cues = shift_cues(
+                    stored, self._subtitle_origin - start, duration
+                )
+            else:
+                cues = shift_cues(auto_cues or [], 0.0, duration)
+        dialog = SubtitleEditorDialog(
+            cues,
+            duration,
+            auto_cues=auto_cues,
+            parent=self,
+        )
+        if dialog.exec() == QDialog.Accepted:
+            self._subtitle_cues = dialog.cues()
+            self._subtitle_origin = start
+            self._refresh_subtitle_state()
+
+    def _apply_subtitles(self, clip: ClipRecord) -> None:
+        duration = clip.duration_from_bounds
+        delta = self._subtitle_origin - clip.start
+        if self._subtitle_cues is not None:
+            cues = shift_cues(self._subtitle_cues, delta, duration)
+            self._write_subtitle_track(clip, cues)
+            self._subtitle_cues = cues
+            self._subtitle_origin = clip.start
+            return
+        if not clip.subtitle_path or abs(delta) < 0.001:
+            return
+        cues = shift_cues(load_clip_cues(clip.subtitle_path), delta, duration)
+        self._write_subtitle_track(clip, cues)
+        self._subtitle_origin = clip.start
+
+    def _write_subtitle_track(
+        self, clip: ClipRecord, cues: list[SubtitleCue]
+    ) -> None:
+        if cues:
+            try:
+                path = save_clip_cues(self.project.id, clip.id, cues)
+                clip.subtitle_path = str(path)
+            except Exception:
+                log.warning("Could not save edited subtitles", exc_info=True)
+                return
+        else:
+            delete_clip_cues(self.project.id, clip.id)
+            clip.subtitle_path = ""
+
+    def _refresh_subtitle_state(self) -> None:
+        count = 0
+        custom = False
+        if self._subtitle_cues is not None:
+            custom = True
+            count = len(self._subtitle_cues)
+        elif self.clip.subtitle_path:
+            custom = True
+            count = len(load_clip_cues(self.clip.subtitle_path))
+        if not custom:
+            self.subtitle_state.setText(
+                "Субтитры: автоматически из анализа проекта"
+            )
+        elif count:
+            self.subtitle_state.setText(
+                f"Свои субтитры · {count} реплик · сохранятся с клипом"
+            )
+        else:
+            self.subtitle_state.setText("Субтитры отключены для этого клипа")
+
     def _collect(self) -> ClipRecord:
         clip = self.clip
         clip.title = self.title_edit.text().strip() or "Без названия"
@@ -1396,6 +1537,7 @@ class ClipEditorDialog(QDialog):
         if clip.end - clip.start < 1.0:
             QMessageBox.warning(self, "Проверьте границы", "Клип слишком короткий.")
             return None
+        self._apply_subtitles(clip)
         try:
             self.db.update_clip(clip)
         except Exception as exc:
@@ -1423,6 +1565,7 @@ class ClipEditorDialog(QDialog):
             except Exception:
                 log.warning("Could not save feedback", exc_info=True)
         self.clip = clip
+        self._refresh_subtitle_state()
         return clip
 
     def _preview(self) -> None:

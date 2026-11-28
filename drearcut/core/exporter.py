@@ -42,6 +42,7 @@ from .models import (
     utc_now,
 )
 from .presets import get_preset
+from .subtitle_track import load_clip_cues, shift_cues
 from .vision import VisualAnalyzer
 
 log = logging.getLogger(__name__)
@@ -392,11 +393,24 @@ class ExportService:
                 crop_mode = plan.mode
 
             subtitle_file = None
-            cues_present = bool(options.subtitles and bundle.transcription.segments)
+            edited_cues = shift_cues(
+                load_clip_cues(clip.subtitle_path), 0.0, duration
+            )
+            cues_present = bool(
+                options.subtitles
+                and (edited_cues or bundle.transcription.segments)
+            )
             if cues_present:
                 if progress:
                     progress(0.06, "Создание субтитров")
-                subtitle_file = self._make_subtitles(temp, bundle.transcription, clip, options, crop_samples)
+                if edited_cues:
+                    subtitle_file = self._make_cues_subtitles(
+                        temp, edited_cues, options, crop_samples, duration
+                    )
+                else:
+                    subtitle_file = self._make_subtitles(
+                        temp, bundle.transcription, clip, options, crop_samples
+                    )
                 if subtitle_file is None:
                     cues_present = False
 
@@ -519,9 +533,14 @@ class ExportService:
             if progress:
                 progress(0.98, "Проверка готового файла")
             self._verify_output(output)
-            if options.save_srt and bundle.transcription.segments:
+            if options.save_srt and (edited_cues or bundle.transcription.segments):
                 self._write_srt_sidecar(
-                    output, bundle.transcription, clip, options, crop_samples
+                    output,
+                    bundle.transcription,
+                    clip,
+                    options,
+                    crop_samples,
+                    edited_cues=edited_cues,
                 )
             if options.save_metadata:
                 self._write_metadata_sidecar(output, clip)
@@ -651,6 +670,21 @@ class ExportService:
             )
         log_file.unlink(missing_ok=True)
 
+    @staticmethod
+    def _subtitle_render_options(options: ExportOptions):
+        from .subtitles import SubtitleRenderOptions
+
+        margin = 150 if options.subtitle_position != "top" else 130
+        return SubtitleRenderOptions(
+            width=max(360, options.width),
+            height=max(640, options.height),
+            style=options.subtitle_style,
+            position=options.subtitle_position,
+            margin_v=margin,
+            karaoke=True,
+            highlight_keywords=True,
+        )
+
     def _make_subtitles(
         self,
         temp: Path,
@@ -660,18 +694,9 @@ class ExportService:
         crop_samples: Sequence[FrameSample],
     ) -> Path | None:
         try:
-            from .subtitles import SubtitleRenderOptions, build_subtitles
+            from .subtitles import build_subtitles
 
-            margin = 150 if options.subtitle_position != "top" else 130
-            subtitle_options = SubtitleRenderOptions(
-                width=max(360, options.width),
-                height=max(640, options.height),
-                style=options.subtitle_style,
-                position=options.subtitle_position,
-                margin_v=margin,
-                karaoke=True,
-                highlight_keywords=True,
-            )
+            subtitle_options = self._subtitle_render_options(options)
             target = temp / "subtitles.ass"
             built = build_subtitles(
                 transcription,
@@ -694,6 +719,39 @@ class ExportService:
             raise ExportError(
                 "Не удалось создать субтитры для клипа.",
                 hint="Отключите субтитры для этого экспорта или проверьте транскрипт.",
+                details=str(exc),
+            ) from exc
+
+    def _make_cues_subtitles(
+        self,
+        temp: Path,
+        cues: Sequence,
+        options: ExportOptions,
+        crop_samples: Sequence[FrameSample],
+        clip_duration: float,
+    ) -> Path | None:
+        """Render an edited clip-relative track with the current style."""
+        try:
+            from .subtitles import choose_position, render_ass
+
+            subtitle_options = self._subtitle_render_options(options)
+            position = choose_position(
+                cues,
+                list(crop_samples),
+                subtitle_options,
+                0.0,
+                clip_duration,
+            )
+            target = temp / "subtitles.ass"
+            render_ass(cues, target, subtitle_options, position=position)
+            if not target.is_file() or target.stat().st_size < 50:
+                return None
+            return target
+        except Exception as exc:
+            log.warning("Edited subtitle rendering failed: %s", exc, exc_info=True)
+            raise ExportError(
+                "Не удалось подготовить отредактированные субтитры.",
+                hint="Проверьте текст и время реплик в редакторе субтитров.",
                 details=str(exc),
             ) from exc
 
@@ -724,31 +782,26 @@ class ExportService:
         clip: ClipRecord,
         options: ExportOptions,
         crop_samples: Sequence[FrameSample],
+        edited_cues: Sequence | None = None,
     ) -> None:
         """Write an SRT next to the video without failing the main export."""
         try:
-            from .subtitles import SubtitleRenderOptions, build_subtitles
+            from .subtitles import build_subtitles, render_srt
 
-            margin = 150 if options.subtitle_position != "top" else 130
-            subtitle_options = SubtitleRenderOptions(
-                width=max(360, options.width),
-                height=max(640, options.height),
-                style=options.subtitle_style,
-                position=options.subtitle_position,
-                margin_v=margin,
-                karaoke=True,
-                highlight_keywords=True,
-            )
             target = video.with_suffix(".srt")
-            build_subtitles(
-                transcription,
-                clip.start,
-                clip.end,
-                target,
-                options=subtitle_options,
-                frame_samples=list(crop_samples),
-                fmt="srt",
-            )
+            if edited_cues:
+                render_srt(edited_cues, target)
+            else:
+                subtitle_options = ExportService._subtitle_render_options(options)
+                build_subtitles(
+                    transcription,
+                    clip.start,
+                    clip.end,
+                    target,
+                    options=subtitle_options,
+                    frame_samples=list(crop_samples),
+                    fmt="srt",
+                )
             log.info("Saved SRT sidecar: %s", target)
         except Exception as exc:
             log.warning("Could not save SRT sidecar: %s", exc, exc_info=True)

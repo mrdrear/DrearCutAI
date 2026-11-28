@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -477,6 +478,12 @@ class Database:
                 "WHERE id=?",
                 (project_id, project_id),
             )
+        try:
+            from .subtitle_track import delete_clip_cues
+
+            delete_clip_cues(project_id, clip_id)
+        except Exception:
+            log.debug("Could not remove edited subtitles", exc_info=True)
 
     def duplicate_clip(self, clip_id: str) -> ClipRecord | None:
         """Copy a clip with new identity, keeping its content and crop settings."""
@@ -493,6 +500,19 @@ class Database:
             clip.id = new_id("clip_")
             clip.title = f"{clip.title or 'Без названия'} (копия)"
             clip.ordinal = int(highest) + 1
+            if clip.subtitle_path and Path(clip.subtitle_path).is_file():
+                try:
+                    from .subtitle_track import clip_subtitle_path
+
+                    target = clip_subtitle_path(project_id, clip.id)
+                    shutil.copy2(clip.subtitle_path, target)
+                    clip.subtitle_path = str(target)
+                except Exception:
+                    log.warning(
+                        "Could not copy edited subtitles for duplicate",
+                        exc_info=True,
+                    )
+                    clip.subtitle_path = ""
             clip.feedback = 0
             clip.feedback_reasons = []
             clip.feedback_note = ""

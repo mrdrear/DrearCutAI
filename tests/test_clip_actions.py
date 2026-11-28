@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from drearcut.core.database import Database
 from drearcut.core.models import ClipRecord, ProjectRecord
+from drearcut.core.subtitle_track import write_cues
+from drearcut.core.subtitles import SubtitleCue
 
 
 class ClipActionsTest(unittest.TestCase):
@@ -44,6 +48,19 @@ class ClipActionsTest(unittest.TestCase):
         self.assertIsNotNone(project)
         assert project is not None
         self.assertEqual(project.clip_count, 2)
+
+    def test_duplicate_clip_copies_edited_subtitles(self) -> None:
+        track = Path(self._tmp.name) / "source.srt"
+        write_cues([SubtitleCue(start=0.5, end=2.0, text="Своя")], track)
+        self.clip.subtitle_path = str(track)
+        self.db.update_clip(self.clip)
+        with patch.dict(os.environ, {"DREARCUT_DATA_DIR": self._tmp.name}):
+            duplicate = self.db.duplicate_clip(self.clip.id)
+        assert duplicate is not None
+        self.assertNotEqual(duplicate.subtitle_path, self.clip.subtitle_path)
+        copied = Path(duplicate.subtitle_path)
+        self.assertTrue(copied.is_file())
+        self.assertIn("Своя", copied.read_text(encoding="utf-8"))
 
     def test_delete_clip_updates_project_count(self) -> None:
         duplicate = self.db.duplicate_clip(self.clip.id)

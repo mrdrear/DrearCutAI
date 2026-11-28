@@ -15,8 +15,10 @@ explicitly press “Download and add”. After that, analysis is fully local.
 | Home | Project and clips |
 | --- | --- |
 | ![Home](docs/screenshots/home.png) | ![Project and clips](docs/screenshots/project.png) |
-| **Clip editor** | **Projects** |
-| ![Clip editor](docs/screenshots/clip_editor.png) | ![Projects](docs/screenshots/projects.png) |
+| **Clip editor** | **Subtitle editor** |
+| ![Clip editor](docs/screenshots/clip_editor.png) | ![Subtitle editor](docs/screenshots/subtitle_editor.png) |
+| **Export** | **Projects** |
+| ![Export](docs/screenshots/export.png) | ![Projects](docs/screenshots/projects.png) |
 | **AI & Models** | **Settings** |
 | ![AI & Models](docs/screenshots/models.png) | ![Settings](docs/screenshots/settings.png) |
 
@@ -40,6 +42,9 @@ The interface is currently in Russian; English localization is in progress.
   and `fit_blur` modes.
 - ASS subtitles with word highlighting and safe zones; style and position
   presets.
+- Subtitle editor: edit cue text and timing, import and export SRT/ASS, shift,
+  merge and split cues. Custom subtitles are saved with the clip and used for
+  video and SRT export.
 - H.264/AAC export, 1080×1920 by default, TikTok / Shorts / Reels / custom
   presets, audio normalization and export history. Optionally saves an SRT and
   a text file with the description and hashtags next to the video.

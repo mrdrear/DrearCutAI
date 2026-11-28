@@ -14,6 +14,7 @@ from drearcut.core.models import (
     TranscriptWord,
     TranscriptionResult,
 )
+from drearcut.core.subtitles import SubtitleCue
 
 
 class SrtSidecarTest(unittest.TestCase):
@@ -51,6 +52,30 @@ class SrtSidecarTest(unittest.TestCase):
             self.assertIn("Привет", content)
             self.assertIn("-->", content)
             self.assertIn("00:00:01,000", content)
+
+    def test_edited_cues_win_over_generated_subtitles(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            video = Path(tmp) / "clip.mp4"
+            video.write_bytes(b"placeholder")
+            transcription = TranscriptionResult(
+                segments=[
+                    TranscriptSegment(start=1.0, end=3.0, text="Из анализа")
+                ]
+            )
+            clip = ClipRecord(title="Тест", start=0.0, end=5.0)
+            options = ExportOptions(width=1080, height=1920, save_srt=True)
+            edited = [
+                SubtitleCue(start=0.25, end=1.5, text="Своя реплика")
+            ]
+
+            ExportService._write_srt_sidecar(
+                video, transcription, clip, options, [], edited_cues=edited
+            )
+
+            content = video.with_suffix(".srt").read_text(encoding="utf-8")
+            self.assertIn("Своя реплика", content)
+            self.assertNotIn("Из анализа", content)
+            self.assertIn("00:00:00,250", content)
 
     def test_writes_metadata_next_to_video(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

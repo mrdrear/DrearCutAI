@@ -27,10 +27,12 @@ from drearcut.core.components import ComponentManager  # noqa: E402
 from drearcut.core.database import Database  # noqa: E402
 from drearcut.core.model_manager import ModelManager  # noqa: E402
 from drearcut.paths import data_root, ensure_layout  # noqa: E402
+from drearcut.core.subtitles import SubtitleCue  # noqa: E402
 from drearcut.ui import theme  # noqa: E402
-from drearcut.ui.dialogs import ClipEditorDialog  # noqa: E402
+from drearcut.ui.dialogs import ClipEditorDialog, ExportDialog  # noqa: E402
 from drearcut.ui.main_window import MainWindow  # noqa: E402
 from drearcut.ui.queue_service import AnalysisQueue  # noqa: E402
+from drearcut.ui.subtitle_editor import SubtitleEditorDialog  # noqa: E402
 
 
 def capture(window: QWidget, target: Path, name: str) -> None:
@@ -99,8 +101,36 @@ def main() -> int:
                 editor.show()
                 QTest.qWait(600)
                 capture(editor, target, "clip_editor")
+
+                start = editor.start_spin.value()
+                end = editor.end_spin.value()
+                cues = editor._auto_cues(start, end) or [
+                    SubtitleCue(0.4, 2.4, "Этот момент стоит показать целиком"),
+                    SubtitleCue(3.0, 5.2, "Здесь начинается самое интересное"),
+                    SubtitleCue(6.1, 8.0, "Смотрите, как меняется история"),
+                ]
+                subtitles = SubtitleEditorDialog(
+                    cues,
+                    max(0.5, end - start),
+                    auto_cues=cues,
+                    parent=editor,
+                )
+                subtitles.setAttribute(Qt.WA_DontShowOnScreen, True)
+                subtitles.show()
+                capture(subtitles, target, "subtitle_editor")
+                subtitles.done(0)
+                QTest.qWait(150)
                 editor.done(0)
                 QTest.qWait(200)
+
+                export = ExportDialog(
+                    get_settings(), project, clips, parent=window
+                )
+                export.setAttribute(Qt.WA_DontShowOnScreen, True)
+                export.show()
+                capture(export, target, "export")
+                export.done(0)
+                QTest.qWait(150)
 
         window.close()
     return 0

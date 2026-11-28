@@ -43,6 +43,8 @@ The interface is currently in Russian; English localization is in progress.
 - H.264/AAC export, 1080×1920 by default, TikTok / Shorts / Reels / custom
   presets, audio normalization and export history. Optionally saves an SRT and
   a text file with the description and hashtags next to the video.
+- Hardware encoding with NVIDIA NVENC, AMD AMF and Intel Quick Sync. If an
+  encoder is unavailable, export automatically falls back to x264 and says so.
 - Clip feedback (like / dislike) gently adjusts future rankings.
 - Model and component manager with size checks, free-space checks, checksums,
   resume and removal. The link downloader (`yt-dlp`) is installed from the same

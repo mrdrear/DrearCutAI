@@ -40,6 +40,7 @@ from ..core.database import Database
 from ..core.download_utils import free_space_bytes
 from ..core.link_import import LinkVideoInfo, normalize_url, provider_label
 from ..core.model_manager import ModelManager, VLM_CATALOG, WHISPER_CATALOG
+from ..core.encoders import ENCODER_CHOICES
 from ..core.models import (
     ClipRecord,
     ExportOptions,
@@ -1530,6 +1531,16 @@ class ExportDialog(QDialog):
         self.crop_combo.addItem("Фиксированный центр", "center")
         self.crop_combo.addItem("Весь кадр с размытым фоном", "fit_blur")
         grid.addWidget(self.crop_combo, 2, 1, 1, 3)
+        grid.addWidget(QLabel("Кодировщик"), 3, 0)
+        self.encoder_combo = QComboBox()
+        for codec, label in ENCODER_CHOICES:
+            self.encoder_combo.addItem(label, codec)
+        self.encoder_combo.setToolTip(
+            "Аппаратный кодировщик ускоряет экспорт. Если он недоступен, "
+            "приложение автоматически переключится на процессор и покажет "
+            "предупреждение."
+        )
+        grid.addWidget(self.encoder_combo, 3, 1, 1, 3)
         grid.setColumnStretch(1, 1)
         grid.setColumnStretch(3, 1)
         format_layout.addLayout(grid)
@@ -1626,6 +1637,11 @@ class ExportDialog(QDialog):
         index = self.crop_combo.findData(str(settings.get("export.crop_mode", "auto")))
         if index >= 0:
             self.crop_combo.setCurrentIndex(index)
+        index = self.encoder_combo.findData(
+            str(settings.get("export.video_encoder", "auto"))
+        )
+        if index >= 0:
+            self.encoder_combo.setCurrentIndex(index)
         index = self.style_combo.findData(str(settings.get("export.subtitle_style", "neon")))
         if index >= 0:
             self.style_combo.setCurrentIndex(index)
@@ -1666,7 +1682,8 @@ class ExportDialog(QDialog):
             self.size_label.setText("")
         self.summary.setText(
             "Будет создан MP4 (H.264/AAC) с ключевыми кадрами для быстрой загрузки. "
-            "Экспорт выполняется локально."
+            "Аппаратный кодировщик ускоряет рендеринг, а при недоступности "
+            "автоматически используется x264. Экспорт выполняется локально."
         )
 
     def _browse_output(self) -> None:
@@ -1704,6 +1721,7 @@ class ExportDialog(QDialog):
             height=self.height_spin.value() + (self.height_spin.value() % 2),
             fps=int(self.fps_combo.currentData()),
             video_bitrate=str(self.bitrate_combo.currentData()),
+            video_encoder=str(self.encoder_combo.currentData()),
             audio_bitrate="192k",
             crop_mode=str(self.crop_combo.currentData()),
             subtitles=self.subtitles_checkbox.isChecked(),

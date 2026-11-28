@@ -54,6 +54,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "height": 1920,
         "fps": 30,
         "video_bitrate": "8M",
+        "video_encoder": "auto",
         "audio_bitrate": "192k",
         "crop_mode": "auto",
         "subtitles": True,

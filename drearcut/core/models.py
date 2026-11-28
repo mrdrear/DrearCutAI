@@ -586,6 +586,7 @@ class ExportOptions(SerializableMixin):
     height: int = 1920
     fps: int = 30
     video_bitrate: str = "8M"
+    video_encoder: str = "auto"  # auto | libx264 | h264_nvenc | h264_amf | h264_qsv
     audio_bitrate: str = "192k"
     crop_mode: str = "auto"  # auto | blur | center
     subtitles: bool = True

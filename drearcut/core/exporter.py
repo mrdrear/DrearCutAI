@@ -25,6 +25,7 @@ from ..errors import ExportError, ProjectError
 from ..paths import data_root, find_ffmpeg, temp_dir
 from .crop import CropPlan, build_crop_plan, fit_rect
 from .database import Database
+from .encoders import resolve_encoder, video_encoder_args
 from .media import MediaService
 from .models import (
     AnalysisBundle,
@@ -150,6 +151,16 @@ class ExportService:
         self.db.create_export(record)
         files: list[Path] = []
         warnings: list[str] = []
+        encoder_codec, encoder_note = resolve_encoder(
+            options.video_encoder, ffmpeg
+        )
+        if encoder_note:
+            warnings.append(encoder_note)
+        log.info(
+            "Export video encoder: %s (requested %s)",
+            encoder_codec,
+            options.video_encoder,
+        )
         try:
             for index, clip in enumerate(clips):
                 self._wait(pause, cancel)
@@ -183,6 +194,7 @@ class ExportService:
                     clip_progress,
                     cancel,
                     pause,
+                    encoder_codec=encoder_codec,
                 )
                 files.append(path)
                 clip.preview_path = str(path)
@@ -256,6 +268,7 @@ class ExportService:
             height=960,
             fps=min(30, options.fps),
             video_bitrate="3M",
+            video_encoder="libx264",
             audio_bitrate="128k",
             crop_mode=clip.crop_mode or options.crop_mode,
             subtitles=options.subtitles,
@@ -308,6 +321,7 @@ class ExportService:
         *,
         exact_output: Path | None = None,
         quiet: bool = False,
+        encoder_codec: str = "libx264",
     ) -> Path:
         ffmpeg = find_ffmpeg()
         if not ffmpeg:
@@ -427,25 +441,10 @@ class ExportService:
                 if options.normalize_audio:
                     audio_filter = "loudnorm=I=-14:LRA=11:TP=-1.5," + audio_filter
                 command += ["-af", audio_filter, "-c:a", "aac", "-b:a", options.audio_bitrate, "-ar", "48000", "-ac", "2"]
+            command += video_encoder_args(
+                encoder_codec, video_bitrate=options.video_bitrate
+            )
             command += [
-                "-c:v",
-                "libx264",
-                "-preset",
-                "medium",
-                "-crf",
-                "18",
-                "-b:v",
-                options.video_bitrate,
-                "-maxrate",
-                options.video_bitrate,
-                "-bufsize",
-                _double_bitrate(options.video_bitrate),
-                "-pix_fmt",
-                "yuv420p",
-                "-profile:v",
-                "high",
-                "-level",
-                "4.1",
                 "-r",
                 str(fps),
                 "-t",
@@ -528,11 +527,12 @@ class ExportService:
                 self._write_metadata_sidecar(output, clip)
             if not quiet:
                 log.info(
-                    "Exported clip '%s' (%.1fs) -> %s [%s, subtitles=%s]",
+                    "Exported clip '%s' (%.1fs) -> %s [%s, encoder=%s, subtitles=%s]",
                     clip.title,
                     duration,
                     output,
                     crop_mode,
+                    encoder_codec,
                     cues_present,
                 )
             if progress:
@@ -830,16 +830,6 @@ def _cover_resize(frame: np.ndarray, width: int, height: int) -> np.ndarray:
     x0 = max(0, (nw - width) // 2)
     y0 = max(0, (nh - height) // 2)
     return resized[y0 : y0 + height, x0 : x0 + width]
-
-
-def _double_bitrate(bitrate: str) -> str:
-    match = re.match(r"(\d+(?:\.\d+)?)([MkK]?)", str(bitrate or "8M"))
-    if not match:
-        return "16M"
-    value = float(match.group(1))
-    unit = match.group(2) or "M"
-    doubled = value * 2
-    return f"{doubled:g}{unit}"
 
 
 def parse_bitrate(bitrate: str) -> int:

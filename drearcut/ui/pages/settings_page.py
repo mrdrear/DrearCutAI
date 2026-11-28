@@ -27,6 +27,7 @@ from ...config import DEFAULT_SETTINGS, get_settings
 from ...core.components import ComponentManager
 from ...core.database import Database
 from ...core.download_utils import free_space_bytes
+from ...core.encoders import ENCODER_CHOICES
 from ...core.hardware import detect_hardware
 from ...core.model_manager import ModelManager, WHISPER_CATALOG
 from ...links import DONATION_URL
@@ -232,10 +233,20 @@ class SettingsPage(QWidget):
         self.height_spin.setSingleStep(2)
         export_grid.addWidget(self.height_spin, 1, 3)
 
-        export_grid.addWidget(QLabel("Папка экспорта"), 2, 0)
+        export_grid.addWidget(QLabel("Кодировщик"), 2, 0)
+        self.encoder_combo = QComboBox()
+        for codec, label in ENCODER_CHOICES:
+            self.encoder_combo.addItem(label, codec)
+        self.encoder_combo.setToolTip(
+            "Авто выбирает самый быстрый доступный аппаратный кодировщик и "
+            "откатывается на x264, если он не работает."
+        )
+        export_grid.addWidget(self.encoder_combo, 2, 1, 1, 3)
+
+        export_grid.addWidget(QLabel("Папка экспорта"), 3, 0)
         self.output_edit = QLineEdit()
         self.output_edit.setPlaceholderText("По умолчанию: данные приложения / exports")
-        export_grid.addWidget(self.output_edit, 2, 1, 1, 3)
+        export_grid.addWidget(self.output_edit, 3, 1, 1, 3)
         export_grid.setColumnStretch(1, 1)
         export_grid.setColumnStretch(3, 1)
         export_layout.addLayout(export_grid)
@@ -355,6 +366,10 @@ class SettingsPage(QWidget):
         self.width_spin.setValue(int(settings.get("export.width", 1080)))
         self.height_spin.setValue(int(settings.get("export.height", 1920)))
         set_combo(self.fps_combo, int(settings.get("export.fps", 30)))
+        set_combo(
+            self.encoder_combo,
+            str(settings.get("export.video_encoder", "auto")),
+        )
         self.output_edit.setText(str(settings.get("export.output_dir", "") or ""))
         self.subtitles_checkbox.setChecked(bool(settings.get("export.subtitles", True)))
         self.srt_checkbox.setChecked(bool(settings.get("export.save_srt", True)))
@@ -447,6 +462,7 @@ class SettingsPage(QWidget):
                 "width": int(self.width_spin.value()),
                 "height": int(self.height_spin.value()),
                 "fps": int(self.fps_combo.currentData()),
+                "video_encoder": str(self.encoder_combo.currentData()),
                 "output_dir": self.output_edit.text().strip(),
                 "subtitles": self.subtitles_checkbox.isChecked(),
                 "save_srt": self.srt_checkbox.isChecked(),

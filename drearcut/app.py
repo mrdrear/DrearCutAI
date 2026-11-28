@@ -221,13 +221,36 @@ def _run_smoke_test(app: QApplication, window: MainWindow, queue: AnalysisQueue)
                 "yes",
             ):
                 gpu_fields = _smoke_gpu_check(window.models_page.models)
+            cover_fields = "cover=skipped"
+            try:
+                import tempfile
+                from pathlib import Path
+
+                import numpy as np
+
+                from .core.content import make_cover
+
+                cover_target = Path(tempfile.gettempdir()) / "drearcut_smoke_cover.jpg"
+                make_cover(
+                    np.zeros((120, 80, 3), dtype=np.uint8),
+                    cover_target,
+                    title="Проверка обложки",
+                    handle="smoke",
+                )
+                if not cover_target.is_file() or cover_target.stat().st_size < 500:
+                    raise RuntimeError("Cover smoke test did not write an image")
+                cover_target.unlink(missing_ok=True)
+                cover_fields = "cover=1"
+            except Exception as exc:
+                log.exception("Smoke test: cover generation failed")
+                raise RuntimeError("Cover smoke test failed") from exc
             summary_line = (
                 f"pages={window.stack.count()} models={len(window.models_page._cards)} "
                 f"queue_jobs={len(queue.jobs())} installed_models={installed_models} "
                 f"ffmpeg={int(ffmpeg_ready)} llama={int(llama_ready)} "
                 f"ytdlp={int(ytdlp_ready)} cuda_runtime={int(cuda_ready)} "
                 f"cuda_variant={cuda_info.get('variant', '')} preferred={preferred} "
-                f"whisper={whisper_device}/{whisper_compute} {gpu_fields}"
+                f"whisper={whisper_device}/{whisper_compute} {gpu_fields} {cover_fields}"
             )
             log.info("SMOKE TEST OK: %s", summary_line)
             target = os.environ.get("DREARCUT_SMOKE_OUTPUT", "").strip()

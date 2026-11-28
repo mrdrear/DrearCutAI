@@ -42,6 +42,7 @@ from .models import (
     utc_now,
 )
 from .presets import get_preset
+from .cleanup import cleanup_config_from_json, plan_clip_cleanup, remap_cues
 from .subtitle_track import load_clip_cues, shift_cues
 from .vision import VisualAnalyzer
 
@@ -333,6 +334,21 @@ class ExportService:
         start = max(0.0, min(clip.start, max(0.0, bundle.media.duration - 0.5)))
         end = min(bundle.media.duration, max(start + 1.0, clip.end))
         duration = max(0.5, end - start)
+        source_duration = duration
+        has_audio = bool(bundle.media.has_audio)
+        cleanup_plan = plan_clip_cleanup(
+            bundle.transcription,
+            bundle.audio.events,
+            start,
+            end,
+            cleanup_config_from_json(clip.cleanup_json),
+        )
+        keep_spans = (
+            cleanup_plan.keep_spans
+            if cleanup_plan is not None and cleanup_plan.has_cuts
+            else []
+        )
+        filler_ranges = cleanup_plan.filler_ranges if keep_spans else []
         width = int(options.width)
         height = int(options.height)
         width += width % 2
@@ -350,8 +366,32 @@ class ExportService:
             self._wait(pause, cancel)
             if progress:
                 progress(0.01, "Подготовка кадров клипа")
-            clip_video = temp / "source_clip.mp4"
-            self._extract_clip(ffmpeg, source, start, duration, clip_video, cancel)
+            work_source = source
+            work_start = start
+            work_end = end
+            if keep_spans:
+                if progress:
+                    progress(0.02, "Удаление пауз и слов-паразитов")
+                clip_video = temp / "cleanup_clip.mp4"
+                self._extract_cleanup_clip(
+                    ffmpeg,
+                    source,
+                    start,
+                    duration,
+                    keep_spans,
+                    has_audio,
+                    clip_video,
+                    cancel,
+                )
+                duration = max(0.5, cleanup_plan.effective_duration)
+                work_source = clip_video
+                work_start = 0.0
+                work_end = duration
+            else:
+                clip_video = temp / "source_clip.mp4"
+                self._extract_clip(
+                    ffmpeg, source, start, duration, clip_video, cancel
+                )
             capture = cv2.VideoCapture(str(clip_video))
             if not capture.isOpened():
                 raise ExportError("Не удалось открыть подготовленный фрагмент видео.")
@@ -372,7 +412,11 @@ class ExportService:
             if crop_mode not in ("fit_blur", "blur") and options.crop_mode != "fit_blur":
                 try:
                     crop_samples = self.vision.generate_crop_samples(
-                        source, start, end, sample_fps=3.0, cancel=cancel
+                        work_source,
+                        work_start,
+                        work_end,
+                        sample_fps=3.0,
+                        cancel=cancel,
                     )
                 except Exception:
                     log.debug("Crop sampling failed; using static centre", exc_info=True)
@@ -394,8 +438,10 @@ class ExportService:
 
             subtitle_file = None
             edited_cues = shift_cues(
-                load_clip_cues(clip.subtitle_path), 0.0, duration
+                load_clip_cues(clip.subtitle_path), 0.0, source_duration
             )
+            if keep_spans:
+                edited_cues = remap_cues(edited_cues, keep_spans)
             cues_present = bool(
                 options.subtitles
                 and (edited_cues or bundle.transcription.segments)
@@ -409,7 +455,14 @@ class ExportService:
                     )
                 else:
                     subtitle_file = self._make_subtitles(
-                        temp, bundle.transcription, clip, options, crop_samples
+                        temp,
+                        bundle.transcription,
+                        clip,
+                        options,
+                        crop_samples,
+                        keep_spans=keep_spans,
+                        skip_ranges=filler_ranges,
+                        clip_duration=duration,
                     )
                 if subtitle_file is None:
                     cues_present = False
@@ -433,14 +486,13 @@ class ExportService:
                 "-i",
                 "pipe:0",
                 "-ss",
-                f"{start:.3f}",
+                f"{work_start:.3f}",
                 "-t",
                 f"{duration:.3f}",
                 "-i",
-                str(source),
+                str(work_source),
             ]
             command += ["-map", "0:v:0"]
-            has_audio = bool(bundle.media.has_audio)
             if has_audio:
                 command += ["-map", "1:a:0"]
             filters = []
@@ -541,6 +593,8 @@ class ExportService:
                     options,
                     crop_samples,
                     edited_cues=edited_cues,
+                    keep_spans=keep_spans,
+                    skip_ranges=filler_ranges,
                 )
             if options.save_metadata:
                 self._write_metadata_sidecar(output, clip)
@@ -670,6 +724,108 @@ class ExportService:
             )
         log_file.unlink(missing_ok=True)
 
+    def _extract_cleanup_clip(
+        self,
+        ffmpeg: Path,
+        source: Path,
+        start: float,
+        duration: float,
+        keep_spans: Sequence[tuple[float, float]],
+        has_audio: bool,
+        target: Path,
+        cancel: Event | None,
+    ) -> None:
+        """Build a tightened clip from the kept clip-relative ranges."""
+        self._check_cancel(cancel)
+        spans = [
+            (max(0.0, float(s)), min(float(duration), float(e)))
+            for s, e in keep_spans
+            if float(e) - float(s) >= 0.05
+        ]
+        if not spans:
+            raise ExportError("Не удалось подготовить диапазоны чистки клипа.")
+        filters: list[str] = []
+        for index, (span_start, span_end) in enumerate(spans):
+            filters.append(
+                f"[0:v]trim=start={span_start:.3f}:end={span_end:.3f},"
+                f"setpts=PTS-STARTPTS[v{index}]"
+            )
+            if has_audio:
+                filters.append(
+                    f"[0:a]atrim=start={span_start:.3f}:end={span_end:.3f},"
+                    f"asetpts=PTS-STARTPTS[a{index}]"
+                )
+        if has_audio:
+            inputs = "".join(f"[v{i}][a{i}]" for i in range(len(spans)))
+            filters.append(
+                f"{inputs}concat=n={len(spans)}:v=1:a=1[v][a]"
+            )
+            maps = [
+                "-map",
+                "[v]",
+                "-map",
+                "[a]",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+            ]
+        else:
+            inputs = "".join(f"[v{i}]" for i in range(len(spans)))
+            filters.append(f"{inputs}concat=n={len(spans)}:v=1:a=0[v]")
+            maps = ["-map", "[v]"]
+        command = [
+            str(ffmpeg),
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-y",
+            "-ss",
+            f"{start:.3f}",
+            "-t",
+            f"{duration:.3f}",
+            "-i",
+            str(source),
+            "-filter_complex",
+            ";".join(filters),
+            *maps,
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-crf",
+            "12",
+            "-pix_fmt",
+            "yuv420p",
+            "-sn",
+            "-dn",
+            "-movflags",
+            "+faststart",
+            str(target),
+        ]
+        log_file = target.with_suffix(".log")
+        with log_file.open("w", encoding="utf-8", errors="replace") as err:
+            try:
+                process = subprocess.run(
+                    command,
+                    stdout=subprocess.DEVNULL,
+                    stderr=err,
+                    timeout=max(120, int(duration * 4.0 + 60)),
+                    creationflags=_no_window_flags(),
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise ExportError(
+                    "Чистка клипа заняла слишком много времени."
+                ) from exc
+        if process.returncode != 0 or not target.is_file():
+            raise ExportError(
+                "Не удалось удалить паузы из клипа.",
+                hint="Отключите чистку клипа и повторите экспорт.",
+                details=_read_tail(log_file),
+            )
+        log_file.unlink(missing_ok=True)
+
     @staticmethod
     def _subtitle_render_options(options: ExportOptions):
         from .subtitles import SubtitleRenderOptions
@@ -692,27 +848,42 @@ class ExportService:
         clip: ClipRecord,
         options: ExportOptions,
         crop_samples: Sequence[FrameSample],
+        *,
+        keep_spans: Sequence[tuple[float, float]] = (),
+        skip_ranges: Sequence[tuple[float, float]] = (),
+        clip_duration: float | None = None,
     ) -> Path | None:
         try:
-            from .subtitles import build_subtitles
+            from .subtitles import build_cues, choose_position, render_ass
 
             subtitle_options = self._subtitle_render_options(options)
-            target = temp / "subtitles.ass"
-            built = build_subtitles(
+            cues = build_cues(
                 transcription,
                 clip.start,
                 clip.end,
-                target,
-                options=subtitle_options,
-                frame_samples=list(crop_samples),
-                fmt="ass",
+                subtitle_options,
+                skip_ranges=skip_ranges,
             )
-            target = Path(built)
+            if keep_spans:
+                cues = remap_cues(cues, keep_spans)
+            if not cues:
+                return None
+            duration = (
+                float(clip_duration)
+                if clip_duration is not None
+                else max(0.5, clip.duration_from_bounds)
+            )
+            position = choose_position(
+                cues,
+                list(crop_samples),
+                subtitle_options,
+                0.0,
+                duration,
+            )
+            target = temp / "subtitles.ass"
+            render_ass(cues, target, subtitle_options, position=position)
             if not target.is_file() or target.stat().st_size < 50:
                 return None
-            if target.parent != temp:
-                shutil.copy2(target, temp / "subtitles.ass")
-                target = temp / "subtitles.ass"
             return target
         except Exception as exc:
             log.warning("Subtitle generation failed: %s", exc, exc_info=True)
@@ -783,25 +954,29 @@ class ExportService:
         options: ExportOptions,
         crop_samples: Sequence[FrameSample],
         edited_cues: Sequence | None = None,
+        *,
+        keep_spans: Sequence[tuple[float, float]] = (),
+        skip_ranges: Sequence[tuple[float, float]] = (),
     ) -> None:
         """Write an SRT next to the video without failing the main export."""
         try:
-            from .subtitles import build_subtitles, render_srt
+            from .subtitles import build_cues, render_srt
 
             target = video.with_suffix(".srt")
             if edited_cues:
                 render_srt(edited_cues, target)
             else:
                 subtitle_options = ExportService._subtitle_render_options(options)
-                build_subtitles(
+                cues = build_cues(
                     transcription,
                     clip.start,
                     clip.end,
-                    target,
-                    options=subtitle_options,
-                    frame_samples=list(crop_samples),
-                    fmt="srt",
+                    subtitle_options,
+                    skip_ranges=skip_ranges,
                 )
+                if keep_spans:
+                    cues = remap_cues(cues, keep_spans)
+                render_srt(cues, target)
             log.info("Saved SRT sidecar: %s", target)
         except Exception as exc:
             log.warning("Could not save SRT sidecar: %s", exc, exc_info=True)

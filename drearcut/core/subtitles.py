@@ -815,11 +815,25 @@ def _fallback_words(segment: Any, clip_start: float, clip_end: float) -> list[di
     return words
 
 
-def _segment_words(segment: Any, clip_start: float, clip_end: float) -> list[dict[str, Any]]:
+def _segment_words(
+    segment: Any,
+    clip_start: float,
+    clip_end: float,
+    skip_ranges: Sequence[tuple[float, float]] = (),
+) -> list[dict[str, Any]]:
     words = _prepare_segment_words(segment, clip_start, clip_end)
-    if words:
-        return words
-    return _fallback_words(segment, clip_start, clip_end)
+    if not words:
+        words = _fallback_words(segment, clip_start, clip_end)
+    if skip_ranges:
+        words = [
+            word
+            for word in words
+            if not any(
+                start <= (word["start"] + word["end"]) / 2.0 <= end
+                for start, end in skip_ranges
+            )
+        ]
+    return words
 
 
 def _group_words(
@@ -954,12 +968,18 @@ def build_cues(
     clip_start: float,
     clip_end: float,
     options: SubtitleRenderOptions | Mapping[str, Any] | None = None,
+    *,
+    skip_ranges: Sequence[tuple[float, float]] = (),
 ) -> list[SubtitleCue]:
     """Build clip-relative, non-overlapping subtitle cues.
 
     Word timestamps are preferred.  Segments without words are split
     proportionally by token length across their visible interval.  Long
     segments are split at punctuation and at the configured line-length limit.
+
+    ``skip_ranges`` contains clip-relative spans that will be removed from the
+    export (for example filler words); words inside them are omitted from the
+    generated cues.
     """
     options = _coerce_options(options)
     if transcription is None:
@@ -981,7 +1001,7 @@ def build_cues(
     )
     cues: list[SubtitleCue] = []
     for segment in ordered_segments:
-        words = _segment_words(segment, clip_start_f, clip_end_f)
+        words = _segment_words(segment, clip_start_f, clip_end_f, skip_ranges)
         if not words:
             continue
         for group in _group_words(words, options):

@@ -28,7 +28,14 @@ from drearcut.core.database import Database  # noqa: E402
 from drearcut.core.model_manager import ModelManager  # noqa: E402
 from drearcut.paths import data_root, ensure_layout  # noqa: E402
 from drearcut.core.subtitles import SubtitleCue  # noqa: E402
+from drearcut.core.models import (  # noqa: E402
+    AudioEvent,
+    TranscriptSegment,
+    TranscriptWord,
+    TranscriptionResult,
+)
 from drearcut.ui import theme  # noqa: E402
+from drearcut.ui.cleanup_dialog import CleanupDialog  # noqa: E402
 from drearcut.ui.dialogs import ClipEditorDialog, ExportDialog  # noqa: E402
 from drearcut.ui.main_window import MainWindow  # noqa: E402
 from drearcut.ui.queue_service import AnalysisQueue  # noqa: E402
@@ -119,6 +126,43 @@ def main() -> int:
                 subtitles.show()
                 capture(subtitles, target, "subtitle_editor")
                 subtitles.done(0)
+                QTest.qWait(150)
+
+                cleanup_words = [
+                    TranscriptWord(0.4, 0.7, "Ну"),
+                    TranscriptWord(0.8, 1.1, "вот"),
+                    TranscriptWord(1.2, 2.6, "этот момент стоит показать"),
+                    TranscriptWord(3.1, 4.2, "целиком"),
+                    TranscriptWord(6.5, 7.0, "короче"),
+                    TranscriptWord(7.2, 9.1, "здесь начинается самое интересное"),
+                    TranscriptWord(9.4, 10.0, "как"),
+                    TranscriptWord(10.1, 10.5, "бы"),
+                    TranscriptWord(10.8, 13.0, "смотрите как меняется история"),
+                    TranscriptWord(15.0, 17.4, "финальный вывод выпуска"),
+                ]
+                cleanup = CleanupDialog(
+                    TranscriptionResult(
+                        segments=[
+                            TranscriptSegment(
+                                start=0.0,
+                                end=18.0,
+                                text="Ну вот этот момент стоит показать целиком",
+                                words=cleanup_words,
+                            )
+                        ]
+                    ),
+                    [
+                        AudioEvent(start=4.6, end=6.2, kind="silence"),
+                        AudioEvent(start=13.2, end=14.8, kind="silence"),
+                    ],
+                    0.0,
+                    22.0,
+                    parent=editor,
+                )
+                cleanup.setAttribute(Qt.WA_DontShowOnScreen, True)
+                cleanup.show()
+                capture(cleanup, target, "cleanup")
+                cleanup.done(0)
                 QTest.qWait(150)
                 editor.done(0)
                 QTest.qWait(200)

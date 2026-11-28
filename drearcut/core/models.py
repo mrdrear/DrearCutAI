@@ -419,6 +419,7 @@ class ClipRecord(SerializableMixin):
     thumbnail_path: str = ""
     preview_path: str = ""
     subtitle_path: str = ""
+    cleanup_json: str = ""
     analysis_model: str = ""
     crop_mode: str = "auto"
     crop_center: float = 0.5

@@ -38,6 +38,11 @@ from PySide6.QtWidgets import (
 
 from .. import __version__
 from ..config import get_settings
+from ..core.cleanup import (
+    cleanup_config_from_json,
+    cleanup_config_to_json,
+    plan_clip_cleanup,
+)
 from ..core.database import Database
 from ..core.download_utils import free_space_bytes
 from ..core.link_import import LinkVideoInfo, normalize_url, provider_label
@@ -64,6 +69,7 @@ from ..errors import friendly_error
 from ..links import DONATION_URL, GITHUB_URL
 from ..paths import data_root, logs_dir
 from . import theme
+from .cleanup_dialog import CleanupDialog
 from .subtitle_editor import SubtitleEditorDialog
 from .timeline import TimelineWidget, format_clock
 from .widgets import Badge, Card, ChipGroup, Divider, Thumbnail, format_bytes, section_header
@@ -860,6 +866,7 @@ class ClipEditorDialog(QDialog):
         self.clip = ClipRecord.from_dict(clip.to_dict())
         self._subtitle_cues: list[SubtitleCue] | None = None
         self._subtitle_origin = self.clip.start
+        self._cleanup_config = cleanup_config_from_json(self.clip.cleanup_json)
         self.setWindowTitle("Редактирование клипа")
         self.setModal(True)
         self.resize(820, 860)
@@ -1006,6 +1013,20 @@ class ClipEditorDialog(QDialog):
         self.subtitle_state.setWordWrap(True)
         subtitle_row.addWidget(self.subtitle_state, 1)
         preview_layout.addLayout(subtitle_row)
+        cleanup_row = QHBoxLayout()
+        cleanup_row.setSpacing(9)
+        self.cleanup_button = QPushButton("Чистка…")
+        self.cleanup_button.setCursor(Qt.PointingHandCursor)
+        self.cleanup_button.setToolTip(
+            "Убрать долгие паузы и слова-паразиты при экспорте клипа"
+        )
+        self.cleanup_button.clicked.connect(self._open_cleanup)
+        cleanup_row.addWidget(self.cleanup_button)
+        self.cleanup_state = QLabel("")
+        self.cleanup_state.setObjectName("tinyMuted")
+        self.cleanup_state.setWordWrap(True)
+        cleanup_row.addWidget(self.cleanup_state, 1)
+        preview_layout.addLayout(cleanup_row)
         self.preview_error = QLabel("")
         self.preview_error.setObjectName("dangerText")
         self.preview_error.setWordWrap(True)
@@ -1185,6 +1206,7 @@ class ClipEditorDialog(QDialog):
         )
         self._update_duration()
         self._refresh_subtitle_state()
+        self._refresh_cleanup_state()
         if self.preview_available:
             self.player.setSource(
                 QUrl.fromLocalFile(str(Path(project.source_path)))
@@ -1399,17 +1421,20 @@ class ClipEditorDialog(QDialog):
     # ------------------------------------------------------------------
     # Subtitles
     # ------------------------------------------------------------------
-    def _project_transcription(self):
+    def _project_bundle(self):
         if not self.project.analysis_json:
             return None
         try:
-            bundle = AnalysisBundle.from_dict(
+            return AnalysisBundle.from_dict(
                 json.loads(self.project.analysis_json)
             )
-            return bundle.transcription
         except Exception:
-            log.debug("Could not read project transcription", exc_info=True)
+            log.debug("Could not read project analysis", exc_info=True)
             return None
+
+    def _project_transcription(self):
+        bundle = self._project_bundle()
+        return bundle.transcription if bundle is not None else None
 
     def _auto_cues(self, start: float, end: float) -> list[SubtitleCue] | None:
         transcription = self._project_transcription()
@@ -1508,6 +1533,74 @@ class ClipEditorDialog(QDialog):
         else:
             self.subtitle_state.setText("Субтитры отключены для этого клипа")
 
+    # ------------------------------------------------------------------
+    # Cleanup
+    # ------------------------------------------------------------------
+    def _cleanup_plan(self, start: float | None = None, end: float | None = None):
+        if self._cleanup_config is None or not self._cleanup_config.enabled:
+            return None
+        bundle = self._project_bundle()
+        if bundle is None:
+            return None
+        clip_start = self.start_spin.value() if start is None else start
+        clip_end = self.end_spin.value() if end is None else end
+        try:
+            return plan_clip_cleanup(
+                bundle.transcription,
+                bundle.audio.events,
+                clip_start,
+                clip_end,
+                self._cleanup_config,
+            )
+        except Exception:
+            log.debug("Could not plan clip cleanup", exc_info=True)
+            return None
+
+    def _open_cleanup(self) -> None:
+        bundle = self._project_bundle()
+        if bundle is None:
+            QMessageBox.information(
+                self,
+                "Нет анализа",
+                "Чистка станет доступна после анализа проекта.",
+            )
+            return
+        if not bundle.transcription.segments and not bundle.audio.events:
+            QMessageBox.information(
+                self,
+                "Нет данных для чистки",
+                "В анализе проекта нет речи и аудиособытий.",
+            )
+            return
+        dialog = CleanupDialog(
+            bundle.transcription,
+            bundle.audio.events,
+            self.start_spin.value(),
+            self.end_spin.value(),
+            self._cleanup_config,
+            parent=self,
+        )
+        if dialog.exec() == QDialog.Accepted:
+            self._cleanup_config = dialog.result_config
+            self._refresh_cleanup_state()
+
+    def _refresh_cleanup_state(self) -> None:
+        if self._cleanup_config is None or not self._cleanup_config.enabled:
+            self.cleanup_state.setText("Без чистки: паузы и слова остаются")
+            return
+        plan = self._cleanup_plan()
+        if plan is None:
+            self.cleanup_state.setText("Чистка включена · анализ недоступен")
+        elif plan.has_cuts:
+            self.cleanup_state.setText(
+                f"Чистка: −{plan.removed_seconds:.1f} с · "
+                f"пауз {plan.pause_count} · слов {plan.filler_count}"
+            )
+        else:
+            self.cleanup_state.setText(
+                "Чистка включена · пауз и слов-паразитов не найдено"
+            )
+
     def _collect(self) -> ClipRecord:
         clip = self.clip
         clip.title = self.title_edit.text().strip() or "Без названия"
@@ -1524,6 +1617,7 @@ class ClipEditorDialog(QDialog):
         clip.summary = self.summary_edit.toPlainText().strip()
         clip.explanation = self.explanation_edit.toPlainText().strip()
         clip.feedback = self.feedback_value
+        clip.cleanup_json = cleanup_config_to_json(self._cleanup_config)
         clip.edited = (
             clip.edited
             or abs(clip.start - clip.ai_start) > 0.002
@@ -1566,6 +1660,7 @@ class ClipEditorDialog(QDialog):
                 log.warning("Could not save feedback", exc_info=True)
         self.clip = clip
         self._refresh_subtitle_state()
+        self._refresh_cleanup_state()
         return clip
 
     def _preview(self) -> None:

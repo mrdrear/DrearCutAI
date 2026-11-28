@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import sqlite3
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def migrate(conn: sqlite3.Connection) -> None:
     current = int(conn.execute("PRAGMA user_version").fetchone()[0] or 0)
     if current < 1:
         _schema_v1(conn)
+    if current < 2:
+        _schema_v2(conn)
+    if current < SCHEMA_VERSION:
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     elif current > SCHEMA_VERSION:
         raise RuntimeError(
@@ -72,6 +75,7 @@ def _schema_v1(conn: sqlite3.Connection) -> None:
             thumbnail_path TEXT NOT NULL DEFAULT '',
             preview_path TEXT NOT NULL DEFAULT '',
             subtitle_path TEXT NOT NULL DEFAULT '',
+            cleanup_json TEXT NOT NULL DEFAULT '',
             analysis_model TEXT NOT NULL DEFAULT '',
             crop_mode TEXT NOT NULL DEFAULT 'auto',
             crop_center REAL NOT NULL DEFAULT 0.5,
@@ -162,3 +166,15 @@ def _schema_v1(conn: sqlite3.Connection) -> None:
         );
         """
     )
+
+
+def _schema_v2(conn: sqlite3.Connection) -> None:
+    """Add per-clip cleanup configuration without rebuilding the table."""
+    columns = {
+        str(row[1])
+        for row in conn.execute("PRAGMA table_info(clips)").fetchall()
+    }
+    if "cleanup_json" not in columns:
+        conn.execute(
+            "ALTER TABLE clips ADD COLUMN cleanup_json TEXT NOT NULL DEFAULT ''"
+        )

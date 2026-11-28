@@ -275,10 +275,10 @@ class Database:
                         id, project_id, ordinal, title, summary, explanation, category,
                         tags_json, start, end, ai_start, ai_end, duration, emotion,
                         surprise, interest, context_score, total_score, transcript,
-                        thumbnail_path, preview_path, subtitle_path, analysis_model,
+                        thumbnail_path, preview_path, subtitle_path, cleanup_json, analysis_model,
                         crop_mode, crop_center, crop_zoom, feedback, feedback_reasons_json,
                         feedback_note, edited, created_at, updated_at
-                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                     """,
                     self._clip_params(clip),
                 )
@@ -317,6 +317,7 @@ class Database:
             clip.thumbnail_path,
             clip.preview_path,
             clip.subtitle_path,
+            clip.cleanup_json,
             clip.analysis_model,
             clip.crop_mode,
             clip.crop_center,
@@ -354,6 +355,7 @@ class Database:
             thumbnail_path=row["thumbnail_path"] or "",
             preview_path=row["preview_path"] or "",
             subtitle_path=row["subtitle_path"] or "",
+            cleanup_json=row["cleanup_json"] or "",
             analysis_model=row["analysis_model"] or "",
             crop_mode=row["crop_mode"] or "auto",
             crop_center=float(row["crop_center"] or 0.5),
@@ -405,10 +407,10 @@ class Database:
                         id, project_id, ordinal, title, summary, explanation, category,
                         tags_json, start, end, ai_start, ai_end, duration, emotion,
                         surprise, interest, context_score, total_score, transcript,
-                        thumbnail_path, preview_path, subtitle_path, analysis_model,
+                        thumbnail_path, preview_path, subtitle_path, cleanup_json, analysis_model,
                         crop_mode, crop_center, crop_zoom, feedback, feedback_reasons_json,
                         feedback_note, edited, created_at, updated_at
-                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                     """,
                     self._clip_params(clip),
                 )
@@ -426,7 +428,8 @@ class Database:
                 UPDATE clips SET title=?, summary=?, explanation=?, category=?, tags_json=?,
                     start=?, end=?, ai_start=?, ai_end=?, duration=?, emotion=?, surprise=?,
                     interest=?, context_score=?, total_score=?, transcript=?,
-                    thumbnail_path=?, preview_path=?, subtitle_path=?, analysis_model=?,
+                    thumbnail_path=?, preview_path=?, subtitle_path=?, cleanup_json=?,
+                    analysis_model=?,
                     crop_mode=?, crop_center=?, crop_zoom=?, feedback=?,
                     feedback_reasons_json=?, feedback_note=?, edited=?, updated_at=?
                 WHERE id=?
@@ -451,6 +454,7 @@ class Database:
                     clip.thumbnail_path,
                     clip.preview_path,
                     clip.subtitle_path,
+                    clip.cleanup_json,
                     clip.analysis_model,
                     clip.crop_mode,
                     clip.crop_center,
@@ -525,10 +529,10 @@ class Database:
                     id, project_id, ordinal, title, summary, explanation, category,
                     tags_json, start, end, ai_start, ai_end, duration, emotion,
                     surprise, interest, context_score, total_score, transcript,
-                    thumbnail_path, preview_path, subtitle_path, analysis_model,
+                    thumbnail_path, preview_path, subtitle_path, cleanup_json, analysis_model,
                     crop_mode, crop_center, crop_zoom, feedback, feedback_reasons_json,
                     feedback_note, edited, created_at, updated_at
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,
                 self._clip_params(clip),
             )

@@ -601,6 +601,29 @@ class ExportOptions(SerializableMixin):
     filename_template: str = "{index:02d}_{title}"
     make_thumbnail: bool = True
 
+    # 1.3 content tools -------------------------------------------------
+    music_path: str = ""
+    music_volume: float = 0.18
+    music_ducking: bool = True
+    hook_enabled: bool = False
+    hook_text: str = ""
+    hook_duration: float = 3.0
+    cta_enabled: bool = False
+    cta_text: str = ""
+    cta_duration: float = 3.0
+    logo_enabled: bool = False
+    logo_path: str = ""
+    logo_position: str = "top_right"
+    logo_opacity: float = 0.85
+    brand_handle: str = ""
+    accent_color: str = "#8B5CF6"
+    make_cover: bool = False
+    variant_count: int = 1
+    speaker_labels: bool = True
+
+    # 1.4 layout --------------------------------------------------------
+    streamer_layout: bool = False
+
 
 @dataclass
 class ModelDescriptor(SerializableMixin):

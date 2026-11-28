@@ -916,6 +916,23 @@ class ClipEditorDialog(QDialog):
         score_box.addWidget(self.score_label)
         self.category_badge = Badge(self.clip.category or "highlight", "accent")
         score_box.addWidget(self.category_badge)
+        self.speakers_label = QLabel("")
+        self.speakers_label.setObjectName("tinyMuted")
+        try:
+            from ..core.diarization import speaker_count
+            from ..core.models import AnalysisBundle
+
+            if project.analysis_json:
+                bundle = AnalysisBundle.from_dict(json.loads(project.analysis_json))
+                count = speaker_count(
+                    bundle.transcription.segments, self.clip.start, self.clip.end
+                )
+                if count >= 2:
+                    self.speakers_label.setText(f"Спикеров: {count}")
+        except Exception:
+            log.debug("Could not count speakers for clip", exc_info=True)
+        if self.speakers_label.text():
+            score_box.addWidget(self.speakers_label)
         score_box.addSpacing(8)
         self.duration_label = QLabel("")
         self.duration_label.setObjectName("muted")
@@ -1792,6 +1809,14 @@ class ExportDialog(QDialog):
         self.subtitles_checkbox = QCheckBox("Добавить субтитры")
         self.subtitles_checkbox.setChecked(bool(settings.get("export.subtitles", True)))
         subtitle_layout.addWidget(self.subtitles_checkbox)
+        self.speakers_checkbox = QCheckBox("Подписывать спикеров (S1, S2)")
+        self.speakers_checkbox.setChecked(
+            bool(settings.get("export.speaker_labels", True))
+        )
+        self.speakers_checkbox.setToolTip(
+            "Если в анализе была диаризация, перед репликой появится метка спикера."
+        )
+        subtitle_layout.addWidget(self.speakers_checkbox)
         self.srt_checkbox = QCheckBox("Сохранить SRT рядом с видео")
         self.srt_checkbox.setToolTip(
             "Отдельный файл субтитров пригодится для загрузки на платформы "
@@ -1833,6 +1858,123 @@ class ExportDialog(QDialog):
         self.normalize_checkbox.setChecked(bool(settings.get("export.normalize_audio", True)))
         subtitle_layout.addWidget(self.normalize_checkbox)
         layout.addWidget(subtitle_card)
+
+        content_card = Card()
+        content_layout = QVBoxLayout(content_card)
+        content_layout.setContentsMargins(16, 14, 16, 14)
+        content_layout.setSpacing(10)
+        content_layout.addWidget(
+            section_header(
+                "Контент и бренд",
+                "Музыка, хук, призыв, обложка и фирменный стиль",
+            )
+        )
+        music_row = QHBoxLayout()
+        music_row.setSpacing(8)
+        self.music_edit = QLineEdit(str(settings.get("export.music_path", "") or ""))
+        self.music_edit.setPlaceholderText("Фоновая музыка: MP3, WAV, M4A")
+        music_row.addWidget(self.music_edit, 1)
+        music_browse = QPushButton("Выбрать…")
+        music_browse.setCursor(Qt.PointingHandCursor)
+        music_browse.clicked.connect(self._browse_music)
+        music_row.addWidget(music_browse)
+        music_clear = QPushButton("Убрать")
+        music_clear.setCursor(Qt.PointingHandCursor)
+        music_clear.clicked.connect(lambda: self.music_edit.clear())
+        music_row.addWidget(music_clear)
+        content_layout.addLayout(music_row)
+        music_grid = QGridLayout()
+        music_grid.setHorizontalSpacing(12)
+        music_grid.setVerticalSpacing(10)
+        music_grid.addWidget(QLabel("Громкость музыки"), 0, 0)
+        self.music_volume_spin = QDoubleSpinBox()
+        self.music_volume_spin.setRange(0, 100)
+        self.music_volume_spin.setDecimals(0)
+        self.music_volume_spin.setSuffix(" %")
+        self.music_volume_spin.setValue(
+            float(settings.get("export.music_volume", 0.18) or 0.18) * 100
+        )
+        music_grid.addWidget(self.music_volume_spin, 0, 1)
+        self.ducking_checkbox = QCheckBox("Приглушать под речь")
+        self.ducking_checkbox.setChecked(
+            bool(settings.get("export.music_ducking", True))
+        )
+        music_grid.addWidget(self.ducking_checkbox, 0, 2, 1, 2)
+        content_layout.addLayout(music_grid)
+
+        self.hook_checkbox = QCheckBox("Хук в начале клипа")
+        self.hook_checkbox.setChecked(bool(settings.get("export.hook_enabled", False)))
+        content_layout.addWidget(self.hook_checkbox)
+        hook_row = QHBoxLayout()
+        hook_row.setSpacing(8)
+        self.hook_edit = QLineEdit()
+        self.hook_edit.setText(str(settings.get("export.hook_text", "") or ""))
+        self.hook_edit.setPlaceholderText(
+            "Текст хука; если пусто — используется название клипа"
+        )
+        hook_row.addWidget(self.hook_edit, 1)
+        self.hook_duration_spin = QDoubleSpinBox()
+        self.hook_duration_spin.setRange(0.5, 10.0)
+        self.hook_duration_spin.setSingleStep(0.5)
+        self.hook_duration_spin.setSuffix(" с")
+        self.hook_duration_spin.setValue(
+            float(settings.get("export.hook_duration", 3.0) or 3.0)
+        )
+        hook_row.addWidget(self.hook_duration_spin)
+        content_layout.addLayout(hook_row)
+
+        self.cta_checkbox = QCheckBox("Призыв в конце клипа")
+        self.cta_checkbox.setChecked(bool(settings.get("export.cta_enabled", False)))
+        content_layout.addWidget(self.cta_checkbox)
+        cta_row = QHBoxLayout()
+        cta_row.setSpacing(8)
+        self.cta_edit = QLineEdit(str(settings.get("export.cta_text", "") or ""))
+        self.cta_edit.setPlaceholderText("Например: подпишись, чтобы не пропустить")
+        cta_row.addWidget(self.cta_edit, 1)
+        self.cta_duration_spin = QDoubleSpinBox()
+        self.cta_duration_spin.setRange(0.5, 10.0)
+        self.cta_duration_spin.setSingleStep(0.5)
+        self.cta_duration_spin.setSuffix(" с")
+        self.cta_duration_spin.setValue(
+            float(settings.get("export.cta_duration", 3.0) or 3.0)
+        )
+        cta_row.addWidget(self.cta_duration_spin)
+        content_layout.addLayout(cta_row)
+
+        extras = QGridLayout()
+        extras.setHorizontalSpacing(12)
+        extras.setVerticalSpacing(10)
+        self.logo_checkbox = QCheckBox("Логотип бренда")
+        self.logo_checkbox.setChecked(bool(settings.get("brand.logo_enabled", False)))
+        logo_path = str(settings.get("brand.logo_path", "") or "")
+        self.logo_checkbox.setToolTip(
+            logo_path or "Добавьте логотип в «Настройки» → «Фирменный стиль»"
+        )
+        self.logo_checkbox.setEnabled(bool(logo_path))
+        extras.addWidget(self.logo_checkbox, 0, 0, 1, 2)
+        self.cover_checkbox = QCheckBox("Сохранять обложку")
+        self.cover_checkbox.setChecked(bool(settings.get("export.make_cover", False)))
+        extras.addWidget(self.cover_checkbox, 0, 2)
+        extras.addWidget(QLabel("Вариантов на клип"), 1, 0)
+        self.variants_spin = QSpinBox()
+        self.variants_spin.setRange(1, 3)
+        self.variants_spin.setValue(int(settings.get("export.variant_count", 1) or 1))
+        self.variants_spin.setToolTip(
+            "Разные хуки для A/B-тестирования: каждый вариант получает свой файл."
+        )
+        extras.addWidget(self.variants_spin, 1, 1)
+        extras.setColumnStretch(1, 1)
+        content_layout.addLayout(extras)
+        self.streamer_checkbox = QCheckBox("Стример-раскладка: игра сверху, лицо снизу")
+        self.streamer_checkbox.setChecked(
+            bool(settings.get("export.streamer_layout", False))
+        )
+        self.streamer_checkbox.setToolTip(
+            "Ищет постоянное лицо в углу кадра и собирает вертикальный клип "
+            "из игрового поля и камеры."
+        )
+        content_layout.addWidget(self.streamer_checkbox)
+        layout.addWidget(content_card)
 
         output_card = Card()
         output_layout = QVBoxLayout(output_card)
@@ -1924,6 +2066,41 @@ class ExportDialog(QDialog):
             "автоматически используется x264. Экспорт выполняется локально."
         )
 
+    def _browse_music(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Фоновая музыка",
+            self.music_edit.text().strip() or str(Path.home()),
+            "Аудио (*.mp3 *.wav *.m4a *.aac *.ogg *.flac)",
+        )
+        if path:
+            self.music_edit.setText(path)
+
+    def _persist_content_defaults(self) -> None:
+        music_path = self.music_edit.text().strip()
+        try:
+            self.settings.update(
+                {
+                    "export": {
+                        "music_path": music_path,
+                        "music_volume": round(self.music_volume_spin.value() / 100.0, 3),
+                        "music_ducking": self.ducking_checkbox.isChecked(),
+                        "hook_enabled": self.hook_checkbox.isChecked(),
+                        "hook_text": self.hook_edit.text().strip(),
+                        "hook_duration": round(self.hook_duration_spin.value(), 2),
+                        "cta_enabled": self.cta_checkbox.isChecked(),
+                        "cta_text": self.cta_edit.text().strip(),
+                        "cta_duration": round(self.cta_duration_spin.value(), 2),
+                        "make_cover": self.cover_checkbox.isChecked(),
+                        "variant_count": int(self.variants_spin.value()),
+                        "speaker_labels": self.speakers_checkbox.isChecked(),
+                        "streamer_layout": self.streamer_checkbox.isChecked(),
+                    }
+                }
+            )
+        except Exception:
+            log.debug("Could not persist content defaults", exc_info=True)
+
     def _browse_output(self) -> None:
         directory = QFileDialog.getExistingDirectory(
             self,
@@ -1936,6 +2113,15 @@ class ExportDialog(QDialog):
     def _validate(self) -> None:
         width = self.width_spin.value()
         height = self.height_spin.value()
+        music = self.music_edit.text().strip()
+        if music and not Path(music).is_file():
+            QMessageBox.warning(
+                self,
+                "Музыка не найдена",
+                "Выбранный файл музыки не существует. Укажите другой файл "
+                "или очистите поле.",
+            )
+            return
         if width % 2:
             width += 1
         if height % 2:
@@ -1950,6 +2136,7 @@ class ExportDialog(QDialog):
                 "Сейчас выбран горизонтальный или квадратный кадр — это допустимо, "
                 "но проверьте результат.",
             )
+        self._persist_content_defaults()
         self.accept()
 
     def export_options(self) -> ExportOptions:
@@ -1971,6 +2158,29 @@ class ExportDialog(QDialog):
             output_dir=self.output_edit.text().strip(),
             filename_template="{index:02d}_{title}",
             make_thumbnail=True,
+            music_path=self.music_edit.text().strip(),
+            music_volume=round(self.music_volume_spin.value() / 100.0, 3),
+            music_ducking=self.ducking_checkbox.isChecked(),
+            hook_enabled=self.hook_checkbox.isChecked(),
+            hook_text=self.hook_edit.text().strip(),
+            hook_duration=round(self.hook_duration_spin.value(), 2),
+            cta_enabled=self.cta_checkbox.isChecked(),
+            cta_text=self.cta_edit.text().strip(),
+            cta_duration=round(self.cta_duration_spin.value(), 2),
+            logo_enabled=self.logo_checkbox.isChecked(),
+            logo_path=str(self.settings.get("brand.logo_path", "") or ""),
+            logo_position=str(
+                self.settings.get("brand.logo_position", "top_right") or "top_right"
+            ),
+            logo_opacity=float(
+                self.settings.get("brand.logo_opacity", 0.85) or 0.85
+            ),
+            brand_handle=str(self.settings.get("brand.handle", "") or ""),
+            accent_color=str(self.settings.get("brand.accent", "#8B5CF6") or "#8B5CF6"),
+            make_cover=self.cover_checkbox.isChecked(),
+            variant_count=int(self.variants_spin.value()),
+            speaker_labels=self.speakers_checkbox.isChecked(),
+            streamer_layout=self.streamer_checkbox.isChecked(),
         )
 
 

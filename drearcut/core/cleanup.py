@@ -463,7 +463,13 @@ def remap_cues(
                 }
             )
         output.append(
-            SubtitleCue(start=start, end=end, text=cue.text, words=words)
+            SubtitleCue(
+                start=start,
+                end=end,
+                text=cue.text,
+                words=words,
+                speaker=getattr(cue, "speaker", ""),
+            )
         )
     return output
 

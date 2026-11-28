@@ -24,8 +24,8 @@ ENCODER_CHOICES: tuple[tuple[str, str], ...] = (
     ("auto", "Авто (быстрый)"),
     ("libx264", "Процессор (x264)"),
     ("h264_nvenc", "NVIDIA NVENC"),
-    ("h264_amf", "AMD AMF"),
-    ("h264_qsv", "Intel Quick Sync"),
+    ("h264_amf", "AMD AMF (beta)"),
+    ("h264_qsv", "Intel Quick Sync (beta)"),
 )
 
 ENCODER_LABELS: dict[str, str] = dict(ENCODER_CHOICES)

@@ -239,5 +239,12 @@ def shift_cues(
         text = str(cue.text or "").strip()
         if not text:
             continue
-        shifted.append(SubtitleCue(start=start, end=end, text=text))
+        shifted.append(
+            SubtitleCue(
+                start=start,
+                end=end,
+                text=text,
+                speaker=getattr(cue, "speaker", ""),
+            )
+        )
     return sorted(shifted, key=lambda cue: (cue.start, cue.end))

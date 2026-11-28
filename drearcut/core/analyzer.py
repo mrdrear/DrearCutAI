@@ -306,6 +306,27 @@ class AnalysisPipeline:
                     cancel=self._cancel,
                 )
                 self._save_checkpoint("transcribe", cache_key, transcript.to_dict())
+            if (
+                audio_path
+                and transcript.segments
+                and settings.get("analysis.diarization", True)
+                and not any(segment.speaker for segment in transcript.segments)
+            ):
+                self._emit(
+                    "transcribe",
+                    0.38,
+                    "Определение спикеров",
+                    persist=False,
+                )
+                try:
+                    from .diarization import diarize_transcription
+
+                    transcript = diarize_transcription(audio_path, transcript)
+                    self._save_checkpoint(
+                        "transcribe", cache_key, transcript.to_dict()
+                    )
+                except Exception:
+                    log.warning("Speaker diarization failed", exc_info=True)
         self._gate("transcribe", 0.38, "Речь обработана")
 
         # ---- vision ----------------------------------------------------
@@ -1450,7 +1471,11 @@ def _transcript_brief(
         text = re.sub(r"\s+", " ", segment.text or "").strip()
         if not text:
             continue
-        lines.append(f"[{segment.start:.1f}–{segment.end:.1f}] {text}")
+        speaker = str(getattr(segment, "speaker", "") or "").strip()
+        prefix = f"{speaker}: " if speaker else ""
+        lines.append(
+            f"[{segment.start:.1f}–{segment.end:.1f}] {prefix}{text}"
+        )
     joined = "\n".join(lines)
     if len(joined) > limit_chars:
         half = limit_chars // 2

@@ -43,6 +43,17 @@ from .models import (
 )
 from .presets import get_preset
 from .cleanup import cleanup_config_from_json, plan_clip_cleanup, remap_cues
+from .content import (
+    OverlayPlan,
+    build_overlay_ass,
+    load_logo,
+    make_cover,
+    overlay_logo,
+    replace_with_mixed,
+    streamer_frame,
+    variant_hook_texts,
+)
+from .tracking import detect_facecam_region
 from .subtitle_track import load_clip_cues, shift_cues
 from .vision import VisualAnalyzer
 
@@ -164,48 +175,66 @@ class ExportService:
             options.video_encoder,
         )
         try:
+            variant_count = max(1, min(3, int(options.variant_count or 1)))
+            total_jobs = max(1, len(clips) * variant_count)
+            job_index = 0
             for index, clip in enumerate(clips):
-                self._wait(pause, cancel)
-                base = index / max(1, len(clips))
-                span = 1.0 / max(1, len(clips))
+                for variant_index in range(variant_count):
+                    self._wait(pause, cancel)
+                    base = job_index / total_jobs
+                    span = 1.0 / total_jobs
 
-                def clip_progress(fraction: float, message: str, base_value=base, span_value=span, idx=index):
-                    fraction = clamp(float(fraction), 0.0, 1.0)
-                    overall = base_value + span_value * fraction
-                    self.db.update_export(record.id, progress=round(overall, 4), status="running")
-                    if progress:
-                        progress(
-                            {
-                                "stage": "export",
-                                "progress": overall,
-                                "clip_index": idx,
-                                "clip_count": len(clips),
-                                "message": message,
-                                "file": str(files[-1]) if files else "",
-                            }
+                    def clip_progress(
+                        fraction: float,
+                        message: str,
+                        base_value=base,
+                        span_value=span,
+                        idx=index,
+                        job=job_index,
+                    ):
+                        fraction = clamp(float(fraction), 0.0, 1.0)
+                        overall = base_value + span_value * fraction
+                        self.db.update_export(
+                            record.id, progress=round(overall, 4), status="running"
                         )
+                        if progress:
+                            progress(
+                                {
+                                    "stage": "export",
+                                    "progress": overall,
+                                    "clip_index": idx,
+                                    "clip_count": len(clips),
+                                    "job_index": job,
+                                    "job_count": total_jobs,
+                                    "message": message,
+                                    "file": str(files[-1]) if files else "",
+                                }
+                            )
 
-                path = self._export_one(
-                    project,
-                    clip,
-                    bundle,
-                    options,
-                    preset,
-                    output_dir,
-                    index,
-                    clip_progress,
-                    cancel,
-                    pause,
-                    encoder_codec=encoder_codec,
-                )
-                files.append(path)
-                clip.preview_path = str(path)
-                self.db.update_clip(clip)
-                self.db.update_export(
-                    record.id,
-                    progress=round((index + 1) / len(clips), 4),
-                    files=[str(p) for p in files],
-                )
+                    path = self._export_one(
+                        project,
+                        clip,
+                        bundle,
+                        options,
+                        preset,
+                        output_dir,
+                        index,
+                        clip_progress,
+                        cancel,
+                        pause,
+                        encoder_codec=encoder_codec,
+                        variant_index=variant_index,
+                        variant_count=variant_count,
+                    )
+                    files.append(path)
+                    clip.preview_path = str(path)
+                    self.db.update_clip(clip)
+                    job_index += 1
+                    self.db.update_export(
+                        record.id,
+                        progress=round(job_index / total_jobs, 4),
+                        files=[str(p) for p in files],
+                    )
             self.db.update_export(
                 record.id,
                 status="done",
@@ -324,6 +353,8 @@ class ExportService:
         exact_output: Path | None = None,
         quiet: bool = False,
         encoder_codec: str = "libx264",
+        variant_index: int = 0,
+        variant_count: int = 1,
     ) -> Path:
         ffmpeg = find_ffmpeg()
         if not ffmpeg:
@@ -335,7 +366,13 @@ class ExportService:
         end = min(bundle.media.duration, max(start + 1.0, clip.end))
         duration = max(0.5, end - start)
         source_duration = duration
-        has_audio = bool(bundle.media.has_audio)
+        media_has_audio = bool(bundle.media.has_audio)
+        music_path = Path(options.music_path) if options.music_path else None
+        music_available = bool(music_path and music_path.is_file())
+        silent_for_music = music_available and not media_has_audio
+        has_audio = media_has_audio or silent_for_music
+        variant_count = max(1, int(variant_count or 1))
+        variant_index = max(0, min(variant_count - 1, int(variant_index or 0)))
         cleanup_plan = plan_clip_cleanup(
             bundle.transcription,
             bundle.audio.events,
@@ -355,12 +392,15 @@ class ExportService:
         height += height % 2
         fps = max(15, min(60, int(options.fps or preset.fps)))
         temp = Path(tempfile.mkdtemp(prefix="drearcut_export_", dir=str(temp_dir())))
-        output = exact_output or self._resolve_output_path(output_dir, project, clip, options, index)
+        output = exact_output or self._resolve_output_path(
+            output_dir, project, clip, options, index, variant_index
+        )
         output.parent.mkdir(parents=True, exist_ok=True)
         if exact_output and output.exists():
             output.unlink(missing_ok=True)
         process: subprocess.Popen | None = None
         capture: cv2.VideoCapture | None = None
+        cover_frame: np.ndarray | None = None
         try:
             self._check_cancel(cancel)
             self._wait(pause, cancel)
@@ -417,6 +457,9 @@ class ExportService:
                         work_end,
                         sample_fps=3.0,
                         cancel=cancel,
+                        object_tracking=bool(
+                            get_settings().get("analysis.object_tracking", True)
+                        ),
                     )
                 except Exception:
                     log.debug("Crop sampling failed; using static centre", exc_info=True)
@@ -435,6 +478,31 @@ class ExportService:
                 crop_mode = "fit_blur"
             else:
                 crop_mode = plan.mode
+
+            overlay_plan = self._overlay_plan(
+                clip,
+                options,
+                width,
+                height,
+                duration,
+                variant_index,
+                variant_count,
+            )
+            overlay_file = build_overlay_ass(
+                temp / "overlays.ass", overlay_plan, duration
+            )
+            logo = (
+                load_logo(options.logo_path, int(width * 0.20))
+                if options.logo_enabled and options.logo_path
+                else None
+            )
+            streamer_region = None
+            if options.streamer_layout:
+                streamer_region = detect_facecam_region(crop_samples)
+                if streamer_region is None:
+                    log.warning(
+                        "Streamer layout requested but no stable corner facecam was found"
+                    )
 
             subtitle_file = None
             edited_cues = shift_cues(
@@ -492,19 +560,31 @@ class ExportService:
                 "-i",
                 str(work_source),
             ]
+            if silent_for_music:
+                command += [
+                    "-f",
+                    "lavfi",
+                    "-t",
+                    f"{duration:.3f}",
+                    "-i",
+                    "anullsrc=channel_layout=stereo:sample_rate=48000",
+                ]
             command += ["-map", "0:v:0"]
             if has_audio:
-                command += ["-map", "1:a:0"]
+                audio_map = "2:a:0" if silent_for_music else "1:a:0"
+                command += ["-map", audio_map]
             filters = []
             if cues_present and subtitle_file:
                 filters.append(f"ass={subtitle_file.name}")
+            if overlay_file:
+                filters.append(f"ass={overlay_file.name}")
             fade_out_start = max(0.01, duration - 0.10)
             filters.append(f"fade=t=in:st=0:d=0.06")
             filters.append(f"fade=t=out:st={fade_out_start:.3f}:d=0.10")
             command += ["-vf", ",".join(filters)]
             if has_audio:
                 audio_filter = "aresample=async=1:first_pts=0"
-                if options.normalize_audio:
+                if options.normalize_audio and not silent_for_music:
                     audio_filter = "loudnorm=I=-14:LRA=11:TP=-1.5," + audio_filter
                 command += ["-af", audio_filter, "-c:a", "aac", "-b:a", options.audio_bitrate, "-ar", "48000", "-ac", "2"]
             command += video_encoder_args(
@@ -546,16 +626,42 @@ class ExportService:
                             break
                         # Hold the final frame for the remaining few target ticks.
                         while frame_index < total_frames:
-                            out = self._render_frame(last_frame, plan, crop_mode, width, height, time_seconds=duration)
+                            out = self._render_frame(
+                                last_frame,
+                                plan,
+                                crop_mode,
+                                width,
+                                height,
+                                time_seconds=duration,
+                                logo=logo,
+                                logo_position=options.logo_position,
+                                logo_opacity=options.logo_opacity,
+                                streamer_region=streamer_region,
+                                streamer_accent=options.accent_color,
+                            )
                             process.stdin.write(out.tobytes())
                             frame_index += 1
                         break
                     last_frame = frame
+                    if cover_frame is None:
+                        cover_frame = frame.copy()
                     source_time = source_frame_index / max(1.0, source_fps)
                     source_frame_index += 1
                     if source_time + 1.0 / max(1.0, source_fps) < target_time:
                         continue
-                    out = self._render_frame(last_frame, plan, crop_mode, width, height, time_seconds=target_time)
+                    out = self._render_frame(
+                        last_frame,
+                        plan,
+                        crop_mode,
+                        width,
+                        height,
+                        time_seconds=target_time,
+                        logo=logo,
+                        logo_position=options.logo_position,
+                        logo_opacity=options.logo_opacity,
+                        streamer_region=streamer_region,
+                        streamer_accent=options.accent_color,
+                    )
                     try:
                         process.stdin.write(out.tobytes())
                     except (BrokenPipeError, OSError) as exc:
@@ -585,6 +691,33 @@ class ExportService:
             if progress:
                 progress(0.98, "Проверка готового файла")
             self._verify_output(output)
+            if music_available:
+                if progress:
+                    progress(0.985, "Сведение фоновой музыки")
+                try:
+                    replace_with_mixed(
+                        output,
+                        music_path,
+                        volume=options.music_volume,
+                        ducking=options.music_ducking,
+                        audio_bitrate=options.audio_bitrate,
+                    )
+                except Exception as exc:
+                    log.warning("Music mixing failed: %s", exc, exc_info=True)
+                    raise ExportError(
+                        "Не удалось добавить фоновую музыку.",
+                        hint="Проверьте, что файл музыки не повреждён, или отключите музыку.",
+                        details=str(exc),
+                    ) from exc
+                self._verify_output(output)
+            if options.make_cover:
+                try:
+                    if cover_frame is not None:
+                        self._write_cover(
+                            output, cover_frame, clip, overlay_plan, options
+                        )
+                except Exception:
+                    log.warning("Cover image generation failed", exc_info=True)
             if options.save_srt and (edited_cues or bundle.transcription.segments):
                 self._write_srt_sidecar(
                     output,
@@ -638,7 +771,28 @@ class ExportService:
         target_h: int,
         *,
         time_seconds: float,
+        logo: np.ndarray | None = None,
+        logo_position: str = "top_right",
+        logo_opacity: float = 0.85,
+        streamer_region=None,
+        streamer_accent: str = "#8B5CF6",
     ) -> np.ndarray:
+        if streamer_region is not None:
+            result = streamer_frame(
+                frame,
+                streamer_region,
+                target_w,
+                target_h,
+                accent=streamer_accent,
+            )
+            if logo is not None:
+                overlay_logo(
+                    result,
+                    logo,
+                    position=logo_position,
+                    opacity=logo_opacity,
+                )
+            return result
         source_h, source_w = frame.shape[:2]
         if crop_mode == "fit_blur":
             background = _cover_resize(frame, target_w, target_h)
@@ -648,23 +802,34 @@ class ExportService:
             foreground = cv2.resize(frame, (fw, fh), interpolation=cv2.INTER_LANCZOS4)
             canvas = background
             canvas[y : y + fh, x : x + fw] = foreground
-            return canvas
-        crop_w, crop_h = plan.base_crop
-        cx, cy = plan.centre_at(time_seconds)
-        cw = max(2, min(source_w, int(round(crop_w))))
-        ch = max(2, min(source_h, int(round(crop_h))))
-        if cw > source_w:
-            cw = source_w
-        if ch > source_h:
-            ch = source_h
-        x0 = int(round(cx * source_w - cw / 2.0))
-        y0 = int(round(cy * source_h - ch / 2.0))
-        x0 = max(0, min(source_w - cw, x0))
-        y0 = max(0, min(source_h - ch, y0))
-        cropped = frame[y0 : y0 + ch, x0 : x0 + cw]
-        if cropped.size == 0:
-            cropped = frame
-        return cv2.resize(cropped, (target_w, target_h), interpolation=cv2.INTER_LANCZOS4)
+            result = canvas
+        else:
+            crop_w, crop_h = plan.base_crop
+            cx, cy = plan.centre_at(time_seconds)
+            cw = max(2, min(source_w, int(round(crop_w))))
+            ch = max(2, min(source_h, int(round(crop_h))))
+            if cw > source_w:
+                cw = source_w
+            if ch > source_h:
+                ch = source_h
+            x0 = int(round(cx * source_w - cw / 2.0))
+            y0 = int(round(cy * source_h - ch / 2.0))
+            x0 = max(0, min(source_w - cw, x0))
+            y0 = max(0, min(source_h - ch, y0))
+            cropped = frame[y0 : y0 + ch, x0 : x0 + cw]
+            if cropped.size == 0:
+                cropped = frame
+            result = cv2.resize(
+                cropped, (target_w, target_h), interpolation=cv2.INTER_LANCZOS4
+            )
+        if logo is not None:
+            overlay_logo(
+                result,
+                logo,
+                position=logo_position,
+                opacity=logo_opacity,
+            )
+        return result
 
     # ------------------------------------------------------------------
     # Helpers
@@ -827,6 +992,40 @@ class ExportService:
         log_file.unlink(missing_ok=True)
 
     @staticmethod
+    def _overlay_plan(
+        clip: ClipRecord,
+        options: ExportOptions,
+        width: int,
+        height: int,
+        duration: float,
+        variant_index: int,
+        variant_count: int,
+    ) -> OverlayPlan:
+        hook = ""
+        if options.hook_enabled:
+            hook = str(options.hook_text or "").strip()
+            if not hook:
+                variants = variant_hook_texts(clip, max(1, variant_count))
+                hook = variants[min(variant_index, len(variants) - 1)]
+            if not hook:
+                hook = str(clip.title or "").strip()
+        cta = (
+            str(options.cta_text or "").strip()
+            if options.cta_enabled
+            else ""
+        )
+        return OverlayPlan(
+            width=max(360, int(width)),
+            height=max(640, int(height)),
+            hook_text=hook,
+            hook_duration=max(0.0, min(float(duration), float(options.hook_duration or 0))),
+            cta_text=cta,
+            cta_duration=max(0.0, min(float(duration), float(options.cta_duration or 0))),
+            handle=str(options.brand_handle or "").strip(),
+            accent=str(options.accent_color or "#8B5CF6"),
+        )
+
+    @staticmethod
     def _subtitle_render_options(options: ExportOptions):
         from .subtitles import SubtitleRenderOptions
 
@@ -839,6 +1038,7 @@ class ExportService:
             margin_v=margin,
             karaoke=True,
             highlight_keywords=True,
+            speaker_labels=bool(options.speaker_labels),
         )
 
     def _make_subtitles(
@@ -963,8 +1163,13 @@ class ExportService:
             from .subtitles import build_cues, render_srt
 
             target = video.with_suffix(".srt")
+            include_speakers = bool(options.speaker_labels)
             if edited_cues:
-                render_srt(edited_cues, target)
+                render_srt(
+                    edited_cues,
+                    target,
+                    include_speakers=include_speakers,
+                )
             else:
                 subtitle_options = ExportService._subtitle_render_options(options)
                 cues = build_cues(
@@ -976,10 +1181,31 @@ class ExportService:
                 )
                 if keep_spans:
                     cues = remap_cues(cues, keep_spans)
-                render_srt(cues, target)
+                render_srt(cues, target, include_speakers=include_speakers)
             log.info("Saved SRT sidecar: %s", target)
         except Exception as exc:
             log.warning("Could not save SRT sidecar: %s", exc, exc_info=True)
+
+    @staticmethod
+    def _write_cover(
+        video: Path,
+        frame: np.ndarray,
+        clip: ClipRecord,
+        overlay_plan: OverlayPlan,
+        options: ExportOptions,
+    ) -> None:
+        target = video.with_name(video.stem + "_cover.jpg")
+        make_cover(
+            frame,
+            target,
+            title=overlay_plan.hook_text or clip.title or "DrearCut AI",
+            handle=options.brand_handle,
+            accent=options.accent_color,
+            logo_path=options.logo_path if options.logo_enabled else "",
+            width=options.width,
+            height=options.height,
+        )
+        log.info("Saved cover image: %s", target)
 
     def _load_bundle(self, project: ProjectRecord) -> AnalysisBundle:
         if not project.analysis_json:
@@ -996,6 +1222,7 @@ class ExportService:
         clip: ClipRecord,
         options: ExportOptions,
         index: int,
+        variant_index: int = 0,
     ) -> Path:
         template = options.filename_template or "{index:02d}_{title}"
         title = safe_filename(clip.title or "clip")
@@ -1006,9 +1233,12 @@ class ExportService:
                 score=clip.total_score,
                 duration=int(round(clip.duration)),
                 project=safe_filename(project.display_name),
+                variant=variant_index + 1,
             )
         except Exception:
             base = f"{index + 1:02d}_{title}"
+        if variant_index > 0 and "{variant" not in template:
+            base = f"{base}_v{variant_index + 1}"
         base = safe_filename(base, 90)
         if not base.lower().endswith(".mp4"):
             base += ".mp4"

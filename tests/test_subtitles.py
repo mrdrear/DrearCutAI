@@ -569,8 +569,11 @@ class SubtitleTests(unittest.TestCase):
             words=[{"start": 1.25, "end": 2.5, "text": "Hello"}],
         )
         data = cue.to_dict()
-        self.assertEqual(set(data), {"start", "end", "text", "words"})
+        self.assertEqual(
+            set(data), {"start", "end", "text", "words", "speaker"}
+        )
         self.assertEqual(data["text"], "Hello")
+        self.assertEqual(data["speaker"], "")
         self.assertEqual(data["words"][0]["text"], "Hello")
         self.assertAlmostEqual(cue.duration, 1.25)
 

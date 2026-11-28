@@ -344,6 +344,15 @@ class ModelsPage(QWidget):
             )
         )
         inner.addWidget(whisper_header)
+        gpu_name = (self.hardware.gpu_name or "").lower()
+        if "amd" in gpu_name or "radeon" in gpu_name or "intel" in gpu_name:
+            beta_note = QLabel(
+                "AMD/Intel: распознавание речи работает на CPU в режиме beta. "
+                "Ускорение появится после тестирования на этих видеокартах."
+            )
+            beta_note.setObjectName("tinyMuted")
+            beta_note.setWordWrap(True)
+            inner.addWidget(beta_note)
         self.whisper_host = QWidget()
         whisper_models = QVBoxLayout(self.whisper_host)
         whisper_models.setContentsMargins(0, 0, 0, 0)

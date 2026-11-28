@@ -25,6 +25,7 @@ import numpy as np
 from ..paths import cache_dir, find_ffmpeg
 from .media import MediaService
 from .models import FaceBox, FrameSample, MediaInfo, SceneBoundary, VisualTimeline
+from .tracking import SalientObjectTracker
 
 log = logging.getLogger(__name__)
 
@@ -228,8 +229,9 @@ class VisualAnalyzer:
         *,
         sample_fps: float = 3.0,
         cancel: Event | None = None,
+        object_tracking: bool = True,
     ) -> list[FrameSample]:
-        """Detailed face sampling for the selected clip's vertical crop path."""
+        """Detailed face/object sampling for the selected clip's crop path."""
         capture = cv2.VideoCapture(str(video_path))
         if not capture.isOpened():
             return []
@@ -239,6 +241,7 @@ class VisualAnalyzer:
         step = max(1, int(round(fps / max(0.5, sample_fps))))
         capture.set(cv2.CAP_PROP_POS_MSEC, start * 1000.0)
         cascade = _load_haar_cascade()
+        tracker = SalientObjectTracker() if object_tracking else None
         samples: list[FrameSample] = []
         index = 0
         try:
@@ -254,7 +257,16 @@ class VisualAnalyzer:
                 if index % step == 0:
                     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
                     faces = _detect_faces_with(cascade, gray)
-                    sx, sy = VisualAnalyzer._saliency_center(frame, faces)
+                    tracked = None
+                    if tracker is not None:
+                        if faces:
+                            tracker.reset()
+                        else:
+                            tracked = tracker.update(frame)
+                    if tracked is not None:
+                        sx, sy = tracked
+                    else:
+                        sx, sy = VisualAnalyzer._saliency_center(frame, faces)
                     samples.append(
                         FrameSample(
                             time=max(0.0, current - start),
@@ -263,6 +275,8 @@ class VisualAnalyzer:
                             saliency_y=round(sy, 4),
                         )
                     )
+                elif tracker is not None:
+                    tracker.update(frame)
                 index += 1
         finally:
             capture.release()

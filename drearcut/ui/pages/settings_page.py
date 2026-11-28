@@ -9,6 +9,8 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDoubleSpinBox,
+    QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -105,6 +107,62 @@ class SettingsPage(QWidget):
         language_row.addStretch(1)
         interface_layout.addLayout(language_row)
         layout.addWidget(interface_card)
+
+        # Brand kit --------------------------------------------------------
+        brand_card = Card()
+        brand_layout = QVBoxLayout(brand_card)
+        brand_layout.setContentsMargins(18, 15, 18, 15)
+        brand_layout.setSpacing(11)
+        brand_layout.addWidget(
+            section_header(
+                "Фирменный стиль",
+                "Логотип, ник и акцентный цвет для видео, обложек и подписей.",
+            )
+        )
+        logo_row = QHBoxLayout()
+        logo_row.setSpacing(8)
+        self.brand_logo_edit = QLineEdit()
+        self.brand_logo_edit.setPlaceholderText("PNG или JPG с прозрачным фоном")
+        logo_row.addWidget(self.brand_logo_edit, 1)
+        logo_browse = QPushButton("Выбрать…")
+        logo_browse.setCursor(Qt.PointingHandCursor)
+        logo_browse.clicked.connect(self._browse_brand_logo)
+        logo_row.addWidget(logo_browse)
+        brand_layout.addLayout(logo_row)
+        self.brand_logo_checkbox = QCheckBox("Добавлять логотип на видео")
+        brand_layout.addWidget(self.brand_logo_checkbox)
+        brand_grid = QGridLayout()
+        brand_grid.setHorizontalSpacing(14)
+        brand_grid.setVerticalSpacing(10)
+        brand_grid.addWidget(QLabel("Ник или ссылка"), 0, 0)
+        self.brand_handle_edit = QLineEdit()
+        self.brand_handle_edit.setPlaceholderText("@mrdrear")
+        brand_grid.addWidget(self.brand_handle_edit, 0, 1)
+        brand_grid.addWidget(QLabel("Акцентный цвет"), 0, 2)
+        self.brand_accent_edit = QLineEdit()
+        self.brand_accent_edit.setPlaceholderText("#8B5CF6")
+        self.brand_accent_edit.setMaxLength(7)
+        brand_grid.addWidget(self.brand_accent_edit, 0, 3)
+        brand_grid.addWidget(QLabel("Позиция логотипа"), 1, 0)
+        self.brand_position_combo = QComboBox()
+        for key, label in (
+            ("top_right", "Сверху справа"),
+            ("top_left", "Сверху слева"),
+            ("bottom_right", "Снизу справа"),
+            ("bottom_left", "Снизу слева"),
+        ):
+            self.brand_position_combo.addItem(label, key)
+        brand_grid.addWidget(self.brand_position_combo, 1, 1)
+        brand_grid.addWidget(QLabel("Прозрачность"), 1, 2)
+        self.brand_opacity_spin = QDoubleSpinBox()
+        self.brand_opacity_spin.setRange(0.1, 1.0)
+        self.brand_opacity_spin.setSingleStep(0.05)
+        self.brand_opacity_spin.setDecimals(2)
+        brand_grid.addWidget(self.brand_opacity_spin, 1, 3)
+        brand_grid.setColumnStretch(1, 1)
+        brand_grid.setColumnStretch(3, 1)
+        brand_layout.addLayout(brand_grid)
+        layout.addWidget(brand_card)
 
         # Analysis ---------------------------------------------------------
         analysis_card = Card()
@@ -220,6 +278,19 @@ class SettingsPage(QWidget):
             "(клипы будут помечены как сигнальные)"
         )
         analysis_layout.addWidget(self.fallback_checkbox)
+        self.diarization_checkbox = QCheckBox("Определять спикеров в диалогах")
+        self.diarization_checkbox.setToolTip(
+            "Локальная диаризация: размечает реплики как S1, S2 и помогает "
+            "в интервью, подкастах и стримах."
+        )
+        analysis_layout.addWidget(self.diarization_checkbox)
+        self.object_tracking_checkbox = QCheckBox(
+            "Отслеживать объекты, если лиц нет в кадре"
+        )
+        self.object_tracking_checkbox.setToolTip(
+            "Стабилизирует кадрирование на продуктах, питомцах и игровом HUD."
+        )
+        analysis_layout.addWidget(self.object_tracking_checkbox)
         layout.addWidget(analysis_card)
 
         # Export -----------------------------------------------------------
@@ -368,6 +439,21 @@ class SettingsPage(QWidget):
                 combo.setCurrentIndex(index)
 
         set_combo(self.ui_language_combo, settings.get("ui.language", "ru"))
+        self.brand_logo_edit.setText(str(settings.get("brand.logo_path", "") or ""))
+        self.brand_logo_checkbox.setChecked(
+            bool(settings.get("brand.logo_enabled", False))
+        )
+        self.brand_handle_edit.setText(str(settings.get("brand.handle", "") or ""))
+        self.brand_accent_edit.setText(
+            str(settings.get("brand.accent", "#8B5CF6") or "#8B5CF6")
+        )
+        set_combo(
+            self.brand_position_combo,
+            str(settings.get("brand.logo_position", "top_right")),
+        )
+        self.brand_opacity_spin.setValue(
+            float(settings.get("brand.logo_opacity", 0.85) or 0.85)
+        )
         set_combo(self.vlm_combo, settings.get("analysis.vlm_model_id", "qwen3-vl-2b-q4"))
         set_combo(self.whisper_combo, settings.get("analysis.whisper_model", "small"))
         set_combo(self.language_combo, settings.get("analysis.language", "auto"))
@@ -388,6 +474,12 @@ class SettingsPage(QWidget):
         self.vlm_checkbox.setChecked(bool(settings.get("analysis.analyze_with_vlm", True)))
         self.fallback_checkbox.setChecked(
             bool(settings.get("analysis.allow_signal_fallback", False))
+        )
+        self.diarization_checkbox.setChecked(
+            bool(settings.get("analysis.diarization", True))
+        )
+        self.object_tracking_checkbox.setChecked(
+            bool(settings.get("analysis.object_tracking", True))
         )
         self.width_spin.setValue(int(settings.get("export.width", 1080)))
         self.height_spin.setValue(int(settings.get("export.height", 1920)))
@@ -445,6 +537,22 @@ class SettingsPage(QWidget):
             f"Видеокарта: {gpu}. Движки: {runtime_text}. Активный: {preferred}. "
             f"{cuda_text}. Whisper использует CUDA, когда доступны cuBLAS/cuDART."
         )
+        lowered = (hardware.gpu_name or "").lower()
+        if "amd" in lowered or "radeon" in lowered or "intel" in lowered:
+            self.gpu_status_label.setText(
+                self.gpu_status_label.text()
+                + " AMD/Intel: распознавание речи работает на CPU в режиме beta."
+            )
+
+    def _browse_brand_logo(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Логотип бренда",
+            self.brand_logo_edit.text().strip() or str(Path.home()),
+            "Изображения (*.png *.jpg *.jpeg *.webp)",
+        )
+        if path:
+            self.brand_logo_edit.setText(path)
 
     def _preset_changed(self) -> None:
         if self._loading:
@@ -470,6 +578,14 @@ class SettingsPage(QWidget):
             "ui": {
                 "language": str(self.ui_language_combo.currentData()),
             },
+            "brand": {
+                "logo_path": self.brand_logo_edit.text().strip(),
+                "logo_enabled": self.brand_logo_checkbox.isChecked(),
+                "handle": self.brand_handle_edit.text().strip(),
+                "accent": self.brand_accent_edit.text().strip() or "#8B5CF6",
+                "logo_position": str(self.brand_position_combo.currentData()),
+                "logo_opacity": round(self.brand_opacity_spin.value(), 2),
+            },
             "analysis": {
                 "vlm_model_id": str(self.vlm_combo.currentData()),
                 "whisper_model": str(self.whisper_combo.currentData()),
@@ -480,6 +596,8 @@ class SettingsPage(QWidget):
                 "max_clip_seconds": float(self.max_spin.value()),
                 "analyze_with_vlm": self.vlm_checkbox.isChecked(),
                 "allow_signal_fallback": self.fallback_checkbox.isChecked(),
+                "diarization": self.diarization_checkbox.isChecked(),
+                "object_tracking": self.object_tracking_checkbox.isChecked(),
             },
             "models": {
                 "whisper_device": str(self.whisper_device_combo.currentData()),

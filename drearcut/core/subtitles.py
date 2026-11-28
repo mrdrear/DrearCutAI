@@ -174,6 +174,7 @@ class SubtitleRenderOptions:
     font_size: int | None = None
     uppercase: bool = False
     safe_zones: bool = True
+    speaker_labels: bool = False
 
     # Extra controls that are useful to callers and harmless to omit.
     font_name: str = ""
@@ -358,6 +359,7 @@ class SubtitleCue:
     end: float = 0.0
     text: str = ""
     words: list[dict[str, Any]] = field(default_factory=list)
+    speaker: str = ""
 
     def __post_init__(self) -> None:
         try:
@@ -380,6 +382,7 @@ class SubtitleCue:
             "end": float(self.end),
             "text": self.text,
             "words": [_word_to_dict(word) for word in self.words],
+            "speaker": self.speaker,
         }
 
 
@@ -888,7 +891,9 @@ def _group_words(
 
 
 def _cue_from_group(
-    group: Sequence[dict[str, Any]], options: SubtitleRenderOptions
+    group: Sequence[dict[str, Any]],
+    options: SubtitleRenderOptions,
+    speaker: str = "",
 ) -> SubtitleCue | None:
     if not group:
         return None
@@ -915,7 +920,7 @@ def _cue_from_group(
                 "text": word_text.upper() if options.uppercase else word_text,
             }
         )
-    return SubtitleCue(start=start, end=end, text=text, words=words)
+    return SubtitleCue(start=start, end=end, text=text, words=words, speaker=speaker)
 
 
 def _enforce_non_overlap(
@@ -1004,8 +1009,9 @@ def build_cues(
         words = _segment_words(segment, clip_start_f, clip_end_f, skip_ranges)
         if not words:
             continue
+        speaker = str(getattr(segment, "speaker", "") or "").strip()
         for group in _group_words(words, options):
-            cue = _cue_from_group(group, options)
+            cue = _cue_from_group(group, options, speaker=speaker)
             if cue is not None:
                 cues.append(cue)
 
@@ -1453,7 +1459,12 @@ def render_ass(
             body = _plain_ass_text(cue, options, preset)
         if not body:
             continue
-        dialogue_text = f"{fade_prefix}{body}"
+        speaker_prefix = (
+            f"{_escape_ass_text(cue.speaker)}: "
+            if options.speaker_labels and cue.speaker
+            else ""
+        )
+        dialogue_text = f"{fade_prefix}{speaker_prefix}{body}"
         lines.append(
             f"Dialogue: 0,{_format_ass_timestamp(start)},"
             f"{_format_ass_timestamp(end)},{_STYLE_NAME},,0,0,0,,{dialogue_text}"
@@ -1468,10 +1479,12 @@ def render_ass(
 # ---------------------------------------------------------------------------
 
 
-def _srt_cue_text(cue: SubtitleCue) -> str:
+def _srt_cue_text(cue: SubtitleCue, include_speaker: bool = True) -> str:
     text = str(cue.text or "").replace("\r\n", "\n").replace("\r", "\n")
     if not text.strip():
         text = " ".join(str(word.get("text", "")) for word in cue.words)
+    if include_speaker and cue.speaker and not text.lstrip().startswith(cue.speaker):
+        text = f"{cue.speaker}: {text}"
     clean_lines = []
     for line in text.split("\n"):
         normalised = re.sub(r"[ \t]+", " ", line).strip()
@@ -1480,7 +1493,12 @@ def _srt_cue_text(cue: SubtitleCue) -> str:
     return "\n".join(clean_lines)
 
 
-def render_srt(cues: Sequence[SubtitleCue], output_path: str | Path) -> Path:
+def render_srt(
+    cues: Sequence[SubtitleCue],
+    output_path: str | Path,
+    *,
+    include_speakers: bool = True,
+) -> Path:
     """Write a UTF-8 SubRip file using clip-relative cue times."""
     path = Path(output_path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1494,7 +1512,7 @@ def render_srt(cues: Sequence[SubtitleCue], output_path: str | Path) -> Path:
         end = _safe_float(cue.end, start)
         if end <= start:
             continue
-        text = _srt_cue_text(cue)
+        text = _srt_cue_text(cue, include_speaker=include_speakers)
         if not text:
             continue
         blocks.append(

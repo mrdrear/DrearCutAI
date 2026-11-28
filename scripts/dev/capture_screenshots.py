@@ -64,6 +64,7 @@ def main() -> int:
 
     ensure_layout()
     settings = get_settings()
+    original_language = settings.get("ui.language", "ru")
     if args.lang == "en":
         settings.set("ui.language", "en", save=False)
     i18n.configure(args.lang)
@@ -194,6 +195,9 @@ def main() -> int:
                 QTest.qWait(150)
 
         window.close()
+
+    if settings.get("ui.language", "ru") != original_language:
+        settings.set("ui.language", original_language)
     return 0
 
 

@@ -30,7 +30,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..core.models import ClipRecord, ProjectRecord, clip_count_text, format_duration
+from ..core.models import (
+    ClipRecord,
+    ProjectRecord,
+    clip_count_text,
+    format_bytes as _format_bytes,
+    format_duration,
+)
 from . import theme
 
 
@@ -38,17 +44,7 @@ from . import theme
 # Small helpers
 # ---------------------------------------------------------------------------
 def format_bytes(size: float) -> str:
-    try:
-        value = float(size)
-    except (TypeError, ValueError):
-        return "—"
-    if value < 1024:
-        return f"{value:.0f} Б"
-    for unit in ("КБ", "МБ", "ГБ", "ТБ"):
-        value /= 1024.0
-        if value < 1024:
-            return f"{value:.1f} {unit}".replace(".0 ", " ")
-    return f"{value:.1f} ПБ"
+    return _format_bytes(size)
 
 
 def time_ago(iso_timestamp: str) -> str:
@@ -61,6 +57,18 @@ def time_ago(iso_timestamp: str) -> str:
         seconds = max(0, int((datetime.now(timezone.utc) - moment).total_seconds()))
     except Exception:
         return ""
+    from ..i18n import is_english
+
+    if is_english():
+        if seconds < 60:
+            return "just now"
+        if seconds < 3600:
+            return f"{seconds // 60} min ago"
+        if seconds < 86400:
+            return f"{seconds // 3600} h ago"
+        if seconds < 86400 * 7:
+            return f"{seconds // 86400} d ago"
+        return moment.astimezone().strftime("%b %d, %Y")
     if seconds < 60:
         return "только что"
     if seconds < 3600:

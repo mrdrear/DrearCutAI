@@ -255,7 +255,7 @@ class ModelManager:
             ],
             recommended_ram_gb=model.recommended_ram_gb,
             recommended_vram_gb=model.recommended_vram_gb,
-            quality=f"{model.quality}:{note}",
+            quality=f"{model.quality.title()} · {note}",
             installed_paths=[str(p) for p in self.installed_paths(model.id)] if installed else [],
             status="installed" if installed else "not_installed",
         )

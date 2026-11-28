@@ -27,6 +27,7 @@ from ...core.models import (
     format_duration,
     plural_ru,
 )
+from ...i18n import is_english
 from .. import theme
 from ..dialogs import ConfirmDialog, show_error
 from ..queue_service import AnalysisQueue, queue_status_text
@@ -327,9 +328,14 @@ class ProjectDetailPage(QWidget):
         )
         self.export_all_button.setEnabled(bool(clips))
         self.clips_stat.set_value(str(len(clips)))
-        self.clips_stat.label.setText(
-            plural_ru(len(clips), "клип найден", "клипа найдено", "клипов найдено")
-        )
+        if is_english():
+            self.clips_stat.label.setText(
+                "clip found" if len(clips) == 1 else "clips found"
+            )
+        else:
+            self.clips_stat.label.setText(
+                plural_ru(len(clips), "клип найден", "клипа найдено", "клипов найдено")
+            )
         if clips:
             avg = sum(c.duration for c in clips) / len(clips)
             best = max(c.total_score for c in clips)

@@ -14,20 +14,23 @@ explicitly press “Download and add”. After that, analysis is fully local.
 
 | Home | Project and clips |
 | --- | --- |
-| ![Home](docs/screenshots/home.png) | ![Project and clips](docs/screenshots/project.png) |
+| ![Home](docs/screenshots/en/home.png) | ![Project and clips](docs/screenshots/en/project.png) |
 | **Clip editor** | **Subtitle editor** |
-| ![Clip editor](docs/screenshots/clip_editor.png) | ![Subtitle editor](docs/screenshots/subtitle_editor.png) |
+| ![Clip editor](docs/screenshots/en/clip_editor.png) | ![Subtitle editor](docs/screenshots/en/subtitle_editor.png) |
 | **Clip cleanup** | **Export** |
-| ![Clip cleanup](docs/screenshots/cleanup.png) | ![Export](docs/screenshots/export.png) |
-| **AI & Models** | **Settings** |
-| ![AI & Models](docs/screenshots/models.png) | ![Settings](docs/screenshots/settings.png) |
+| ![Clip cleanup](docs/screenshots/en/cleanup.png) | ![Export](docs/screenshots/en/export.png) |
+| **AI models** | **Settings** |
+| ![AI models](docs/screenshots/en/models.png) | ![Settings](docs/screenshots/en/settings.png) |
 
-The interface is currently in Russian; English localization is in progress.
+The interface is available in Russian and English. Choose the language in
+Settings → Interface language; it is applied after a restart.
 
 ## Features
 
 - Import video files and videos by link from YouTube, VK Video, Rutube, Dzen,
   TikTok, Instagram, X, Vimeo, Twitch, Odnoklassniki and other services.
+- Russian and English interface. The language is selected in Settings →
+  Interface language and applied after a restart.
 - Analysis queue with progress, pause, resume, cancel and recovery after a
   restart.
 - Staged analysis of long videos: audio, speech (faster-whisper), visual signals
@@ -53,6 +56,8 @@ The interface is currently in Russian; English localization is in progress.
   a text file with the description and hashtags next to the video.
 - Hardware encoding with NVIDIA NVENC, AMD AMF and Intel Quick Sync. If an
   encoder is unavailable, export automatically falls back to x264 and says so.
+  AMF and Quick Sync are implemented but remain beta until they are tested on
+  those GPUs.
 - Clip feedback (like / dislike) gently adjusts future rankings.
 - Model and component manager with size checks, free-space checks, checksums,
   resume and removal. The link downloader (`yt-dlp`) is installed from the same
@@ -81,7 +86,7 @@ Downloaded videos are saved to the `downloads` subfolder of that directory.
 
 ## Installation
 
-Run `dist\installer\DrearCutAI-Setup-1.1.1.exe`. Installation is per-user and
+Run `dist\installer\DrearCutAI-Setup-1.2.0.exe`. Installation is per-user and
 does not require administrator rights: the app goes to
 `%LOCALAPPDATA%\Programs\DrearCut AI`, while models and components go to
 `%LOCALAPPDATA%\DrearCutAI`. Downloaded models are kept after uninstalling so
@@ -96,7 +101,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build_windows.ps1
 Result:
 
 - `dist\DrearCutAI\DrearCutAI.exe` — portable build;
-- `dist\installer\DrearCutAI-Setup-1.1.1.exe` — Inno Setup installer
+- `dist\installer\DrearCutAI-Setup-1.2.0.exe` — Inno Setup installer
   (requires Inno Setup 6; `winget install JRSoftware.InnoSetup`).
 
 The build uses PyInstaller 6.22, Python 3.12, the icon at
@@ -110,7 +115,8 @@ python -m unittest discover -s tests -v
 
 Covered: models and analysis serialization, subtitles, hardware detection,
 FFmpeg integration, audio analysis, nested object recovery, link validation,
-`yt-dlp` progress parsing and downloaded file persistence.
+`yt-dlp` progress parsing, downloaded file persistence, cleanup remapping and
+the English interface catalog.
 
 Headless check of the built app:
 
@@ -144,6 +150,7 @@ installed models, and starts the queue. Developer diagnostic scenarios live in
 drearcut/
   core/       analysis, models, database, export, components
   ui/         window, pages, dialogs, queue, theme
+  locales/    English interface catalog
   resources/  logo and icon
 installer/    Inno Setup
 scripts/      Windows build and installer scripts

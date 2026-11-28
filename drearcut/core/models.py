@@ -639,12 +639,20 @@ def format_duration(seconds: float, milliseconds: bool = False) -> str:
 
 
 def format_bytes(size: int | float) -> str:
+    from ..i18n import is_english
+
     size = float(size or 0)
-    for unit in ("Б", "КБ", "МБ", "ГБ", "ТБ"):
-        if abs(size) < 1024 or unit == "ТБ":
-            return f"{size:.0f} {unit}" if unit == "Б" else f"{size:.1f} {unit}"
+    units = (
+        ("B", "KB", "MB", "GB", "TB", "PB")
+        if is_english()
+        else ("Б", "КБ", "МБ", "ГБ", "ТБ", "ПБ")
+    )
+    for unit in units:
+        if abs(size) < 1024 or unit == units[-1]:
+            text = f"{size:.0f} {unit}" if unit == units[0] else f"{size:.1f} {unit}"
+            return text.replace(".0 ", " ")
         size /= 1024
-    return f"{size:.1f} ТБ"
+    return f"{size:.1f} {units[-1]}"
 
 
 def plural_ru(count: int, one: str, few: str, many: str) -> str:
@@ -658,7 +666,11 @@ def plural_ru(count: int, one: str, few: str, many: str) -> str:
 
 
 def clip_count_text(count: int) -> str:
+    from ..i18n import is_english
+
     value = max(0, int(count))
+    if is_english():
+        return f"{value} clip" if value == 1 else f"{value} clips"
     return f"{value} {plural_ru(value, 'клип', 'клипа', 'клипов')}"
 
 

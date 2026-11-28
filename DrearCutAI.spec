@@ -13,6 +13,7 @@ ROOT = Path(SPECPATH)
 
 datas = [
     (str(ROOT / "drearcut" / "resources"), "drearcut/resources"),
+    (str(ROOT / "drearcut" / "locales"), "drearcut/locales"),
 ]
 datas += collect_data_files("faster_whisper")
 datas += collect_data_files("ctranslate2")

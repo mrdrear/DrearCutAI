@@ -13,6 +13,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from . import __app_name__, __version__
+from . import i18n
 from .config import get_settings
 from .core.components import ComponentManager
 from .core.database import Database
@@ -148,7 +149,9 @@ def run(argv: list[str] | None = None) -> int:
     app.setApplicationVersion(__version__)
     app.setOrganizationName("Mr Drear")
     app.setOrganizationDomain("mrdrear.local")
+    i18n.configure(get_settings().get("ui.language", "ru"))
     theme.apply_theme(app)
+    i18n.install_qt(app)
 
     log.info("Starting DrearCut AI %s", __version__)
     try:

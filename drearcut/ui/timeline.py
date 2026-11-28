@@ -15,6 +15,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
+from ..i18n import is_english
 from . import theme
 
 _HANDLE_GRAB = 10.0
@@ -222,7 +223,8 @@ class TimelineWidget(QWidget):
             painter.drawText(
                 QRectF(start_x, bar.top(), selection_width, bar.height()),
                 Qt.AlignCenter,
-                f"{self._end - self._start:.1f} с",
+                f"{self._end - self._start:.1f} "
+                f"{'s' if is_english() else 'с'}",
             )
 
         # Boundary labels.

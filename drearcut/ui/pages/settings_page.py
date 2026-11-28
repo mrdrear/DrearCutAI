@@ -30,6 +30,7 @@ from ...core.download_utils import free_space_bytes
 from ...core.encoders import ENCODER_CHOICES
 from ...core.hardware import detect_hardware
 from ...core.model_manager import ModelManager, WHISPER_CATALOG
+from ...i18n import LANGUAGES
 from ...links import DONATION_URL
 from ...paths import data_root, logs_dir
 from .. import theme
@@ -80,6 +81,30 @@ class SettingsPage(QWidget):
                 save_button,
             )
         )
+
+        # Interface --------------------------------------------------------
+        interface_card = Card()
+        interface_layout = QVBoxLayout(interface_card)
+        interface_layout.setContentsMargins(18, 15, 18, 15)
+        interface_layout.setSpacing(11)
+        interface_layout.addWidget(
+            section_header(
+                "Интерфейс",
+                "Язык приложения. Новый язык применится после перезапуска.",
+            )
+        )
+        language_row = QHBoxLayout()
+        language_row.setSpacing(10)
+        language_row.addWidget(QLabel("Язык интерфейса"))
+        self.ui_language_combo = QComboBox()
+        self.ui_language_combo.setObjectName("uiLanguageCombo")
+        for key, label in LANGUAGES.items():
+            self.ui_language_combo.addItem(label, key)
+        self.ui_language_combo.setMinimumWidth(180)
+        language_row.addWidget(self.ui_language_combo)
+        language_row.addStretch(1)
+        interface_layout.addLayout(language_row)
+        layout.addWidget(interface_card)
 
         # Analysis ---------------------------------------------------------
         analysis_card = Card()
@@ -342,6 +367,7 @@ class SettingsPage(QWidget):
             if index >= 0:
                 combo.setCurrentIndex(index)
 
+        set_combo(self.ui_language_combo, settings.get("ui.language", "ru"))
         set_combo(self.vlm_combo, settings.get("analysis.vlm_model_id", "qwen3-vl-2b-q4"))
         set_combo(self.whisper_combo, settings.get("analysis.whisper_model", "small"))
         set_combo(self.language_combo, settings.get("analysis.language", "auto"))
@@ -441,6 +467,9 @@ class SettingsPage(QWidget):
             )
             return
         values = {
+            "ui": {
+                "language": str(self.ui_language_combo.currentData()),
+            },
             "analysis": {
                 "vlm_model_id": str(self.vlm_combo.currentData()),
                 "whisper_model": str(self.whisper_combo.currentData()),

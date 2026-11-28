@@ -10,6 +10,7 @@ system fonts) but is never shown on screen. Results go to ``docs/screenshots``.
 
 from __future__ import annotations
 
+import argparse
 import sqlite3
 import sys
 import tempfile
@@ -22,6 +23,7 @@ from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
 
+from drearcut import i18n  # noqa: E402
 from drearcut.config import get_settings  # noqa: E402
 from drearcut.core.components import ComponentManager  # noqa: E402
 from drearcut.core.database import Database  # noqa: E402
@@ -51,11 +53,24 @@ def capture(window: QWidget, target: Path, name: str) -> None:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--lang",
+        choices=("ru", "en"),
+        default="ru",
+        help="Interface language for the screenshots.",
+    )
+    args = parser.parse_args()
+
     ensure_layout()
-    get_settings()
-    app = QApplication(sys.argv[:1])
+    settings = get_settings()
+    if args.lang == "en":
+        settings.set("ui.language", "en", save=False)
+    i18n.configure(args.lang)
+    app = QApplication([sys.argv[0]])
     app.setApplicationName("DrearCut AI")
     theme.apply_theme(app)
+    i18n.install_qt(app)
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         # Work on a copy so documentation screenshots never expose real paths
@@ -87,6 +102,8 @@ def main() -> int:
         QTest.qWait(400)
 
         target = ROOT / "docs" / "screenshots"
+        if args.lang == "en":
+            target = target / "en"
         target.mkdir(parents=True, exist_ok=True)
 
         for key in ("home", "projects", "models", "settings"):

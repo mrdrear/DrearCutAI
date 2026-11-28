@@ -2,4 +2,4 @@
 
 __app_name__ = "DrearCut AI"
 __author__ = "Mr Drear"
-__version__ = "1.1.1"
+__version__ = "1.2.0"

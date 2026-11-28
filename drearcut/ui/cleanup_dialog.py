@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 
 from ..core.cleanup import CleanupConfig, plan_clip_cleanup
 from ..core.subtitle_track import format_time_text
+from ..i18n import is_english
 
 
 class CleanupDialog(QDialog):
@@ -198,36 +199,63 @@ class CleanupDialog(QDialog):
             self.apply_button.setEnabled(False)
             return
 
-        self.summary_label.setText(
-            f"Будет удалено {plan.removed_seconds:.1f} с · останется "
-            f"{plan.effective_duration:.1f} с из {plan.duration:.1f} с"
-        )
+        if is_english():
+            self.summary_label.setText(
+                f"{plan.removed_seconds:.1f} s will be removed · "
+                f"{plan.effective_duration:.1f} s will remain out of "
+                f"{plan.duration:.1f} s"
+            )
+        else:
+            self.summary_label.setText(
+                f"Будет удалено {plan.removed_seconds:.1f} с · останется "
+                f"{plan.effective_duration:.1f} с из {plan.duration:.1f} с"
+            )
         parts = []
         if plan.pause_count:
-            parts.append(f"пауз: {plan.pause_count}")
+            parts.append(
+                f"Pauses: {plan.pause_count}"
+                if is_english()
+                else f"пауз: {plan.pause_count}"
+            )
         if plan.filler_count:
-            parts.append(f"слов-паразитов: {plan.filler_count}")
+            parts.append(
+                f"Filler words: {plan.filler_count}"
+                if is_english()
+                else f"слов-паразитов: {plan.filler_count}"
+            )
         if plan.filler_labels:
-            parts.append("слова: " + ", ".join(plan.filler_labels[:8]))
-        self.estimate_label.setText(
-            " · ".join(parts)
-            + " · Оценка приблизительная: проверьте готовый файл."
+            prefix = "Words: " if is_english() else "слова: "
+            parts.append(prefix + ", ".join(plan.filler_labels[:8]))
+        suffix = (
+            " · Estimate is approximate: check the exported file."
+            if is_english()
+            else " · Оценка приблизительная: проверьте готовый файл."
         )
+        self.estimate_label.setText(" · ".join(parts) + suffix)
         for span in plan.spans[:40]:
             span_time = (
                 f"{format_time_text(span.start)}–{format_time_text(span.end)}"
             )
             if span.kind == "filler":
-                label = span.label or "слово-паразит"
+                label = span.label or (
+                    "filler word" if is_english() else "слово-паразит"
+                )
                 self.details.addItem(
-                    f"«{label}» · {span_time} · {span.duration:.2f} с"
+                    f'"{label}" · {span_time} · {span.duration:.2f} s'
+                    if is_english()
+                    else f"«{label}» · {span_time} · {span.duration:.2f} с"
                 )
             else:
                 self.details.addItem(
-                    f"Пауза · {span_time} · {span.duration:.2f} с"
+                    f"Pause · {span_time} · {span.duration:.2f} s"
+                    if is_english()
+                    else f"Пауза · {span_time} · {span.duration:.2f} с"
                 )
         if len(plan.spans) > 40:
-            self.details.addItem(f"…и ещё {len(plan.spans) - 40}")
+            extra = len(plan.spans) - 40
+            self.details.addItem(
+                f"…and {extra} more" if is_english() else f"…и ещё {extra}"
+            )
         self.apply_button.setEnabled(True)
 
     # ------------------------------------------------------------------
